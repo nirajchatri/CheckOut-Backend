@@ -1027,12 +1027,28 @@ export const getTenantMe = async (req, res) => {
     await ensureTenantHasAdmin(pool, ctx.tenantId, ctx.userId);
     const admin = await isTenantAdmin(pool, ctx.tenantId, ctx.userId);
     const isPlatformSuperAdmin = isPlatformSuperAdminSession(ctx.email, admin);
+    const tenantRs = await pool
+      .request()
+      .input('tid', sql.Int, Number(ctx.tenantId))
+      .query(`
+        SELECT TOP 1 subscription_plan, user_license_limit
+        FROM dbo.tenants
+        WHERE id = @tid
+      `);
+    const tenantRow = tenantRs.recordset?.[0];
+    const subscriptionPlan = normalizeSubscriptionPlan(tenantRow?.subscription_plan);
+    const licenseLimit =
+      tenantRow?.user_license_limit != null && Number(tenantRow.user_license_limit) > 0
+        ? Number(tenantRow.user_license_limit)
+        : PLAN_LICENSE_DEFAULTS[subscriptionPlan] ?? 5;
     return res.json({
       ok: true,
       userId: ctx.userId,
       tenantId: ctx.tenantId,
       isTenantAdmin: admin,
       isPlatformSuperAdmin,
+      subscriptionPlan,
+      userLicenseLimit: licenseLimit,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to load tenant profile.';

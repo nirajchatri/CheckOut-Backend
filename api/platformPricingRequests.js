@@ -97,6 +97,26 @@ async function minEnterpriseUserCount(pool) {
   return Math.max(builder, professional) + 1;
 }
 
+async function validateUpgradeUserCount(pool, planId, requestedCount) {
+  const builderCap = await loadPlanSeatCap(pool, 'builder');
+  const professionalCap = await loadPlanSeatCap(pool, 'professional');
+  const count = Math.floor(Number(requestedCount) || 1);
+  if (planId === 'builder') {
+    if (count < 1 || count > builderCap) {
+      return { ok: false, message: `Builder supports 1 to ${builderCap} users.` };
+    }
+    return { ok: true, userCount: count };
+  }
+  const minProfessional = builderCap + 1;
+  if (count < minProfessional || count > professionalCap) {
+    return {
+      ok: false,
+      message: `Professional supports ${minProfessional} to ${professionalCap} users.`,
+    };
+  }
+  return { ok: true, userCount: count };
+}
+
 function computeAmountUsd(monthlyPrice, annualDiscountPercent, billingPeriod, userCount) {
   const seats = Math.max(1, userCount);
   if (billingPeriod === 'monthly') {
@@ -115,6 +135,7 @@ export const submitPlatformUpgradeRequest = async (req, res) => {
   const body = req.body || {};
   const planId = String(body.planId || '').trim().toLowerCase();
   const billingPeriod = String(body.billingPeriod || '').trim().toLowerCase();
+  const requestedUserCount = Math.floor(Number(body.userCount) || 1);
   const currency = String(body.currency || 'USD').trim().toUpperCase().slice(0, 8) || 'USD';
   const amountDisplay = Number(body.amountDisplay);
 
@@ -133,7 +154,11 @@ export const submitPlatformUpgradeRequest = async (req, res) => {
     if (!pricing?.monthlyPrice || pricing.monthlyPrice <= 0) {
       return res.status(400).json({ ok: false, message: 'Plan pricing is not available for checkout.' });
     }
-    const userCount = await loadPlanSeatCap(pool, planId);
+    const seatCheck = await validateUpgradeUserCount(pool, planId, requestedUserCount);
+    if (!seatCheck.ok) {
+      return res.status(400).json({ ok: false, message: seatCheck.message });
+    }
+    const userCount = seatCheck.userCount;
     const expectedUsd = computeAmountUsd(
       pricing.monthlyPrice,
       pricing.annualDiscountPercent,
