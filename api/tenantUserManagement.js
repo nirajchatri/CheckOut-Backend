@@ -310,7 +310,7 @@ export const listTenantProjects = async (req, res) => {
       const qtid = Number(req.query?.tenantId);
       if (Number.isFinite(qtid) && qtid > 0) tid = qtid;
     }
-    const [apps, agents, dashboards, automations, datasources, blueprintApis, externalApis] = await Promise.all([
+    const [apps, agents, dashboards, automations, apiProjects, datasources, blueprintApis, externalApis] = await Promise.all([
       pool.request().input('tid', sql.Int, tid).query(`
         SELECT id, name, owner_user_id, updated_at FROM dbo.saved_apps WHERE tenant_id = @tid ORDER BY name
       `),
@@ -322,6 +322,9 @@ export const listTenantProjects = async (req, res) => {
       `),
       pool.request().input('tid', sql.Int, tid).query(`
         SELECT id, name, owner_user_id, updated_at FROM dbo.saved_automation_projects WHERE tenant_id = @tid ORDER BY name
+      `),
+      pool.request().input('tid', sql.Int, tid).query(`
+        SELECT id, name, owner_user_id, updated_at FROM dbo.saved_api_projects WHERE tenant_id = @tid ORDER BY name
       `),
       pool.request().input('tid', sql.Int, tid).query(`
         SELECT id, friendly_name AS name, owner_user_id, connector_type,
@@ -356,6 +359,7 @@ export const listTenantProjects = async (req, res) => {
         agents: (agents.recordset || []).map((r) => mapRow(r, 'agent')),
         dashboards: (dashboards.recordset || []).map((r) => mapRow(r, 'dashboard')),
         automations: (automations.recordset || []).map((r) => mapRow(r, 'automation')),
+        apiProjects: (apiProjects.recordset || []).map((r) => mapRow(r, 'apiProject')),
         datasources: (datasources.recordset || []).map((r) => mapRow(r, 'datasource')),
         apis,
       },

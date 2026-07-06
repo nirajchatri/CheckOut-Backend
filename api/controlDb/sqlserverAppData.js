@@ -60,6 +60,7 @@ export const ensureSavedWorkspaceTables = async (pool) => {
         id NVARCHAR(255) PRIMARY KEY,
         tenant_id INT NOT NULL,
         owner_user_id INT NOT NULL,
+        api_project_id NVARCHAR(255) NULL,
         visibility NVARCHAR(20) NOT NULL DEFAULT 'private',
         name NVARCHAR(512) NOT NULL,
         payload NVARCHAR(MAX) NOT NULL,
@@ -68,6 +69,7 @@ export const ensureSavedWorkspaceTables = async (pool) => {
         created_at BIGINT NOT NULL DEFAULT DATEDIFF_BIG(MILLISECOND, '1970-01-01', SYSUTCDATETIME())
       );
       CREATE INDEX idx_saved_blueprint_apis_tenant_owner ON dbo.saved_blueprint_apis (tenant_id, owner_user_id, updated_at DESC);
+      CREATE INDEX idx_saved_blueprint_apis_project ON dbo.saved_blueprint_apis (api_project_id, updated_at DESC);
     END
   `);
   await pool.request().query(`
@@ -77,6 +79,7 @@ export const ensureSavedWorkspaceTables = async (pool) => {
         id NVARCHAR(255) PRIMARY KEY,
         tenant_id INT NOT NULL,
         owner_user_id INT NOT NULL,
+        api_project_id NVARCHAR(255) NULL,
         visibility NVARCHAR(20) NOT NULL DEFAULT 'private',
         name NVARCHAR(512) NOT NULL,
         payload NVARCHAR(MAX) NOT NULL,
@@ -85,6 +88,7 @@ export const ensureSavedWorkspaceTables = async (pool) => {
         created_at BIGINT NOT NULL DEFAULT DATEDIFF_BIG(MILLISECOND, '1970-01-01', SYSUTCDATETIME())
       );
       CREATE INDEX idx_saved_external_apis_tenant_owner ON dbo.saved_external_apis (tenant_id, owner_user_id, updated_at DESC);
+      CREATE INDEX idx_saved_external_apis_project ON dbo.saved_external_apis (api_project_id, updated_at DESC);
     END
   `);
   await pool.request().query(`
@@ -166,6 +170,52 @@ export const ensureSavedWorkspaceTables = async (pool) => {
         created_at BIGINT NOT NULL DEFAULT DATEDIFF_BIG(MILLISECOND, '1970-01-01', SYSUTCDATETIME())
       );
       CREATE INDEX idx_saved_automation_projects_tenant_owner ON dbo.saved_automation_projects (tenant_id, owner_user_id, updated_at DESC);
+    END
+  `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.saved_api_projects', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.saved_api_projects (
+        id NVARCHAR(255) PRIMARY KEY,
+        tenant_id INT NOT NULL,
+        owner_user_id INT NOT NULL,
+        visibility NVARCHAR(20) NOT NULL DEFAULT 'private',
+        name NVARCHAR(512) NOT NULL,
+        payload NVARCHAR(MAX) NOT NULL,
+        updated_at BIGINT NOT NULL,
+        created_at BIGINT NOT NULL DEFAULT DATEDIFF_BIG(MILLISECOND, '1970-01-01', SYSUTCDATETIME())
+      );
+      CREATE INDEX idx_saved_api_projects_tenant_owner ON dbo.saved_api_projects (tenant_id, owner_user_id, updated_at DESC);
+    END
+  `);
+  await pool.request().query(`
+    IF COL_LENGTH('dbo.saved_blueprint_apis', 'api_project_id') IS NULL
+    BEGIN
+      ALTER TABLE dbo.saved_blueprint_apis ADD api_project_id NVARCHAR(255) NULL;
+    END
+  `);
+  await pool.request().query(`
+    IF NOT EXISTS (
+      SELECT 1 FROM sys.indexes
+      WHERE name = N'idx_saved_blueprint_apis_project' AND object_id = OBJECT_ID(N'dbo.saved_blueprint_apis')
+    )
+    BEGIN
+      CREATE INDEX idx_saved_blueprint_apis_project ON dbo.saved_blueprint_apis (api_project_id, updated_at DESC);
+    END
+  `);
+  await pool.request().query(`
+    IF COL_LENGTH('dbo.saved_external_apis', 'api_project_id') IS NULL
+    BEGIN
+      ALTER TABLE dbo.saved_external_apis ADD api_project_id NVARCHAR(255) NULL;
+    END
+  `);
+  await pool.request().query(`
+    IF NOT EXISTS (
+      SELECT 1 FROM sys.indexes
+      WHERE name = N'idx_saved_external_apis_project' AND object_id = OBJECT_ID(N'dbo.saved_external_apis')
+    )
+    BEGIN
+      CREATE INDEX idx_saved_external_apis_project ON dbo.saved_external_apis (api_project_id, updated_at DESC);
     END
   `);
   await pool.request().query(`
@@ -926,10 +976,13 @@ export const listSavedBlueprintApis = async (req, res) => {
     const grantCtx = await resolveProjectGrantContext(pool, tenantId, userId);
     const rq = pool.request().input('tenantId', sql.Int, Number(tenantId)).input('userId', sql.Int, Number(userId));
     const scope = buildVisibilityResourceScope(grantCtx, 'api', rq, { idKind: 'blueprint' });
+    const projectId = String(req.query?.projectId || '').trim();
+    if (projectId) rq.input('projectId', sql.NVarChar, projectId);
+    const projectFilter = projectId ? ' AND api_project_id = @projectId' : '';
     const result = await rq.query(`
         SELECT payload
         FROM dbo.saved_blueprint_apis
-        WHERE ${scope}
+        WHERE ${scope}${projectFilter}
         ORDER BY updated_at DESC
       `);
     const apis = (result.recordset || []).map((row) => parsePayload(row.payload));
@@ -960,6 +1013,7 @@ export const saveBlueprintApiRecord = async (req, res) => {
     }
     const savedAt = Number(api.savedAt) || Date.now();
     const updatedAt = savedAt;
+    const apiProjectId = String(api?.apiProjectId || body?.apiProjectId || '').trim() || null;
     const visibility =
       api.visibility === 'tenant_shared'
         ? 'tenant_shared'
@@ -978,6 +1032,7 @@ export const saveBlueprintApiRecord = async (req, res) => {
       .input('id', sql.NVarChar, id)
       .input('tenantId', sql.Int, Number(tenantId))
       .input('ownerUserId', sql.Int, Number(userId))
+      .input('apiProjectId', sql.NVarChar, apiProjectId)
       .input('visibility', sql.NVarChar, visibility)
       .input('name', sql.NVarChar, name)
       .input('payload', sql.NVarChar(sql.MAX), payloadStr)
@@ -989,13 +1044,13 @@ export const saveBlueprintApiRecord = async (req, res) => {
     if (bpExists.recordset?.length) {
       await bpReq.query(`
         UPDATE dbo.saved_blueprint_apis
-        SET name = @name, visibility = @visibility, payload = @payload, saved_at = @savedAt, updated_at = ${bpUpdatedExpr}
+        SET name = @name, api_project_id = @apiProjectId, visibility = @visibility, payload = @payload, saved_at = @savedAt, updated_at = ${bpUpdatedExpr}
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
       await bpReq.query(`
-        INSERT INTO dbo.saved_blueprint_apis (id, tenant_id, owner_user_id, visibility, name, payload, saved_at, updated_at, created_at)
-        VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, @savedAt, ${bpUpdatedExpr}, ${bpCreatedExpr})
+        INSERT INTO dbo.saved_blueprint_apis (id, tenant_id, owner_user_id, api_project_id, visibility, name, payload, saved_at, updated_at, created_at)
+        VALUES (@id, @tenantId, @ownerUserId, @apiProjectId, @visibility, @name, @payload, @savedAt, ${bpUpdatedExpr}, ${bpCreatedExpr})
       `);
     }
     return res.json({ ok: true, id });
@@ -1049,10 +1104,13 @@ export const listSavedExternalApis = async (req, res) => {
     const grantCtx = await resolveProjectGrantContext(pool, tenantId, userId);
     const rq = pool.request().input('tenantId', sql.Int, Number(tenantId)).input('userId', sql.Int, Number(userId));
     const scope = buildVisibilityResourceScope(grantCtx, 'api', rq, { idKind: 'external' });
+    const projectId = String(req.query?.projectId || '').trim();
+    if (projectId) rq.input('projectId', sql.NVarChar, projectId);
+    const projectFilter = projectId ? ' AND api_project_id = @projectId' : '';
     const result = await rq.query(`
         SELECT payload
         FROM dbo.saved_external_apis
-        WHERE ${scope}
+        WHERE ${scope}${projectFilter}
         ORDER BY updated_at DESC
       `);
     const externalApis = (result.recordset || []).map((row) => parsePayload(row.payload));
@@ -1083,6 +1141,7 @@ export const saveExternalApiRecord = async (req, res) => {
     }
     const savedAt = Number(ext.savedAt) || Date.now();
     const updatedAt = savedAt;
+    const apiProjectId = String(ext?.apiProjectId || body?.apiProjectId || '').trim() || null;
     const visibility = ext.visibility === 'tenant_shared' ? 'tenant_shared' : 'private';
     pool = await connectToControlSqlServer();
     await ensureSavedWorkspaceTables(pool);
@@ -1096,6 +1155,7 @@ export const saveExternalApiRecord = async (req, res) => {
       .input('id', sql.NVarChar, id)
       .input('tenantId', sql.Int, Number(tenantId))
       .input('ownerUserId', sql.Int, Number(userId))
+      .input('apiProjectId', sql.NVarChar, apiProjectId)
       .input('visibility', sql.NVarChar, visibility)
       .input('name', sql.NVarChar, name)
       .input('payload', sql.NVarChar(sql.MAX), payloadStr)
@@ -1107,13 +1167,13 @@ export const saveExternalApiRecord = async (req, res) => {
     if (exExists.recordset?.length) {
       await exReq.query(`
         UPDATE dbo.saved_external_apis
-        SET name = @name, visibility = @visibility, payload = @payload, saved_at = @savedAt, updated_at = ${exUpdatedExpr}
+        SET name = @name, api_project_id = @apiProjectId, visibility = @visibility, payload = @payload, saved_at = @savedAt, updated_at = ${exUpdatedExpr}
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
       await exReq.query(`
-        INSERT INTO dbo.saved_external_apis (id, tenant_id, owner_user_id, visibility, name, payload, saved_at, updated_at, created_at)
-        VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, @savedAt, ${exUpdatedExpr}, ${exCreatedExpr})
+        INSERT INTO dbo.saved_external_apis (id, tenant_id, owner_user_id, api_project_id, visibility, name, payload, saved_at, updated_at, created_at)
+        VALUES (@id, @tenantId, @ownerUserId, @apiProjectId, @visibility, @name, @payload, @savedAt, ${exUpdatedExpr}, ${exCreatedExpr})
       `);
     }
     return res.json({ ok: true, id });
@@ -1147,6 +1207,144 @@ export const deleteExternalApiRecord = async (req, res) => {
     return res.json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to delete external API.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+/** API Studio projects — blueprint/external API workspaces (tenant + user scoped). */
+export const listSavedApiProjects = async (req, res) => {
+  let pool;
+  try {
+    const ctx = req.context || {};
+    const tenantId = ctx.tenantId ?? null;
+    const userId = ctx.userId ?? null;
+    if (tenantId == null || userId == null) {
+      return res.status(401).json({ ok: false, message: 'Sign in required to load API projects.' });
+    }
+    pool = await connectToControlSqlServer();
+    await ensureSavedWorkspaceTables(pool);
+    const grantCtx = await resolveProjectGrantContext(pool, tenantId, userId);
+    const rq = pool.request().input('tenantId', sql.Int, Number(tenantId)).input('userId', sql.Int, Number(userId));
+    const scope = buildVisibilityResourceScope(grantCtx, 'api', rq);
+    const result = await rq.query(`
+        SELECT payload
+        FROM dbo.saved_api_projects
+        WHERE ${scope}
+        ORDER BY updated_at DESC
+      `);
+    const projects = (result.recordset || []).map((row) => parsePayload(row.payload));
+    return res.json({ ok: true, projects });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to list API projects.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+export const saveApiProjectRecord = async (req, res) => {
+  let pool;
+  try {
+    const ctx = req.context || {};
+    const tenantId = ctx.tenantId ?? null;
+    const userId = ctx.userId ?? null;
+    if (tenantId == null || userId == null) {
+      return res.status(401).json({ ok: false, message: 'Sign in required to save API projects.' });
+    }
+    const body = req.body || {};
+    const project = body.project ?? body;
+    const id = String(project?.id || '').trim();
+    const name = String(project?.name || '').trim();
+    if (!id || !name) {
+      return res.status(400).json({ ok: false, message: 'API project id and name are required.' });
+    }
+    const updatedAt = Number(project.updatedAt) || Date.now();
+    const visibility = project.visibility === 'tenant_shared' ? 'tenant_shared' : 'private';
+    const payloadStr = JSON.stringify(project);
+    pool = await connectToControlSqlServer();
+    await ensureSavedWorkspaceTables(pool);
+    const apCreatedType = await getColumnDataType(pool, 'saved_api_projects', 'created_at');
+    const apUpdatedType = await getColumnDataType(pool, 'saved_api_projects', 'updated_at');
+    const apCreatedBigInt = apCreatedType === 'bigint';
+    const apUpdatedBigInt = apUpdatedType === 'bigint';
+    const apReq = pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .input('tenantId', sql.Int, Number(tenantId))
+      .input('ownerUserId', sql.Int, Number(userId))
+      .input('visibility', sql.NVarChar, visibility)
+      .input('name', sql.NVarChar, name)
+      .input('payload', sql.NVarChar(sql.MAX), payloadStr)
+      .input('updatedAt', sql.BigInt, updatedAt);
+    const apCreatedExpr = apCreatedBigInt ? '@updatedAt' : 'SYSDATETIME()';
+    const apUpdatedExpr = apUpdatedBigInt ? '@updatedAt' : 'SYSDATETIME()';
+    const apExists = await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .query(`SELECT TOP 1 id FROM dbo.saved_api_projects WHERE id = @id`);
+    if (apExists.recordset?.length) {
+      await apReq.query(`
+        UPDATE dbo.saved_api_projects
+        SET name = @name, visibility = @visibility, payload = @payload, updated_at = ${apUpdatedExpr}
+        WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
+      `);
+    } else {
+      await apReq.query(`
+        INSERT INTO dbo.saved_api_projects (id, tenant_id, owner_user_id, visibility, name, payload, updated_at, created_at)
+        VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, ${apUpdatedExpr}, ${apCreatedExpr})
+      `);
+    }
+    return res.json({ ok: true, id });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to save API project.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+export const deleteApiProjectRecord = async (req, res) => {
+  let pool;
+  try {
+    const ctx = req.context || {};
+    const tenantId = ctx.tenantId ?? null;
+    const userId = ctx.userId ?? null;
+    const id = String(req.params?.id || '');
+    if (!id) return res.status(400).json({ ok: false, message: 'Missing API project id.' });
+    if (tenantId == null || userId == null) {
+      return res.status(401).json({ ok: false, message: 'Sign in required.' });
+    }
+    pool = await connectToControlSqlServer();
+    await ensureSavedWorkspaceTables(pool);
+    await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .input('tenantId', sql.Int, Number(tenantId))
+      .input('userId', sql.Int, Number(userId))
+      .query(
+        `DELETE FROM dbo.saved_blueprint_apis WHERE api_project_id = @id AND tenant_id = @tenantId AND owner_user_id = @userId`
+      );
+    await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .input('tenantId', sql.Int, Number(tenantId))
+      .input('userId', sql.Int, Number(userId))
+      .query(
+        `DELETE FROM dbo.saved_external_apis WHERE api_project_id = @id AND tenant_id = @tenantId AND owner_user_id = @userId`
+      );
+    await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .input('tenantId', sql.Int, Number(tenantId))
+      .input('userId', sql.Int, Number(userId))
+      .query(
+        `DELETE FROM dbo.saved_api_projects WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @userId`
+      );
+    return res.json({ ok: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to delete API project.';
     return res.status(500).json({ ok: false, message });
   } finally {
     await closeControlSqlServer(pool);

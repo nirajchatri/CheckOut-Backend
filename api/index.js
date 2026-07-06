@@ -20,6 +20,7 @@ import {
   deleteDashboardRecord,
   deleteAgentStudioRecord,
   deleteExternalApiRecord,
+  deleteApiProjectRecord,
   deleteAutomationProjectRecord,
   deleteMcpServerRecord,
   getPublicDesignStudioPreview,
@@ -32,6 +33,7 @@ import {
   listSavedDashboards,
   listSavedAgents,
   listSavedExternalApis,
+  listSavedApiProjects,
   listSavedAutomationProjects,
   listSavedMcpServers,
   saveAppRecord,
@@ -40,6 +42,7 @@ import {
   saveAgentStudioRecord,
   publishDesignStudioPreview,
   saveExternalApiRecord,
+  saveApiProjectRecord,
   saveAutomationProjectRecord,
   saveMcpServerRecord,
   listHelpdeskTickets,
@@ -242,6 +245,10 @@ apiRouter.delete('/workspace/blueprint-apis/:id', deleteBlueprintApiRecord);
 apiRouter.get('/workspace/external-apis', listSavedExternalApis);
 apiRouter.post('/workspace/external-apis', saveExternalApiRecord);
 apiRouter.delete('/workspace/external-apis/:id', deleteExternalApiRecord);
+
+apiRouter.get('/workspace/api-projects', listSavedApiProjects);
+apiRouter.post('/workspace/api-projects', saveApiProjectRecord);
+apiRouter.delete('/workspace/api-projects/:id', deleteApiProjectRecord);
 
 apiRouter.get('/workspace/automation-projects', listSavedAutomationProjects);
 apiRouter.post('/workspace/automation-projects', saveAutomationProjectRecord);
