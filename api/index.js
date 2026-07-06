@@ -14,6 +14,7 @@ import {
   saveUserProfile,
   signupUser,
 } from './controlDb/sqlserverAuth.js';
+import { isTenantLoginBlockedError } from './lib/tenantLoginAccess.js';
 import {
   deleteAppRecord,
   deleteBlueprintApiRecord,
@@ -132,9 +133,19 @@ import {
   getTenantUserGrants,
   listTenantProjects,
   listTenantUsers,
+  listPlatformCustomers,
+  listPlatformCustomerUsers,
+  updatePlatformCustomerStatus,
+  deletePlatformCustomer,
   saveTenantUserGrants,
   updateTenantUser,
 } from './tenantUserManagement.js';
+import { listPlatformPricing, savePlatformPricing } from './platformPricing.js';
+import { getPlatformExchangeRates } from './platformExchangeRates.js';
+import {
+  submitPlatformEnterpriseLead,
+  submitPlatformUpgradeRequest,
+} from './platformPricingRequests.js';
 
 export const apiRouter = Router();
 
@@ -155,6 +166,18 @@ apiRouter.use(async (req, _res, next) => {
     const { userId, tenantId } = await getOrCreateUserAndTenantByEmail(effectiveEmail, effectiveName);
     req.context = { userId, tenantId, email: effectiveEmail, fullName: effectiveName };
   } catch (err) {
+    if (isTenantLoginBlockedError(err)) {
+      const path = String(req.path || '');
+      const isPublicAuthPath =
+        path === '/health' ||
+        path === '/health/ready' ||
+        path.startsWith('/auth/');
+      if (!isPublicAuthPath) {
+        return res.status(403).json({ ok: false, message: err.message });
+      }
+      req.context = { userId: null, tenantId: null, email: effectiveEmail, fullName: effectiveName };
+      return next();
+    }
     // Best-effort: log and continue without context rather than failing all requests.
     console.error('Failed to resolve user/tenant context:', err);
     req.context = { userId: null, tenantId: null, email: effectiveEmail, fullName: effectiveName };
@@ -271,6 +294,16 @@ apiRouter.put('/tenant/users/:userId/grants', saveTenantUserGrants);
 apiRouter.get('/tenant/users/:userId', getTenantUser);
 apiRouter.put('/tenant/users/:userId', updateTenantUser);
 apiRouter.delete('/tenant/users/:userId', deleteTenantUser);
+
+apiRouter.get('/platform/customers', listPlatformCustomers);
+apiRouter.get('/platform/customers/:tenantId/users', listPlatformCustomerUsers);
+apiRouter.patch('/platform/customers/:tenantId/status', updatePlatformCustomerStatus);
+apiRouter.delete('/platform/customers/:tenantId', deletePlatformCustomer);
+apiRouter.get('/platform/pricing', listPlatformPricing);
+apiRouter.put('/platform/pricing', savePlatformPricing);
+apiRouter.get('/platform/exchange-rates', getPlatformExchangeRates);
+apiRouter.post('/platform/pricing/upgrade-request', submitPlatformUpgradeRequest);
+apiRouter.post('/platform/pricing/enterprise-lead', submitPlatformEnterpriseLead);
 
 apiRouter.get('/website/cms', listWebsiteCmsAdmin);
 apiRouter.post('/website/cms/sections', saveWebsiteSection);

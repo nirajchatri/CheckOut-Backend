@@ -201,6 +201,167 @@ export async function sendPasswordChangedEmail({ toEmail, fullName, smtp = getSm
   await sendMail({ to: toEmail, subject, text, html, smtp });
 }
 
+const PLAN_LABELS = {
+  builder: 'Builder',
+  professional: 'Professional',
+  enterprise: 'Enterprise',
+};
+
+function planLabel(planId) {
+  return PLAN_LABELS[planId] || String(planId || 'Plan');
+}
+
+export async function sendPricingUpgradeRequestEmails({
+  requestId,
+  userEmail,
+  userName,
+  planId,
+  billingPeriod,
+  userCount,
+  currency,
+  amountUsd,
+  amountDisplay,
+  notifyEmail,
+  smtp = getSmtpConfig(),
+}) {
+  const displayName = String(userName || userEmail).trim() || 'there';
+  const periodLabel = billingPeriod === 'annual' ? 'Annual' : 'Monthly';
+  const plan = planLabel(planId);
+  let emailNote = '';
+
+  const userSubject = `XeroCode.ai — ${plan} plan upgrade request #${requestId}`;
+  const userText = [
+    `Hi ${displayName},`,
+    '',
+    `We received your request to upgrade to the ${plan} plan.`,
+    '',
+    `Request #${requestId}`,
+    `Plan: ${plan}`,
+    `Billing: ${periodLabel}`,
+    `Users: ${userCount}`,
+    `Estimated total: ${currency} ${amountDisplay} (USD $${amountUsd})`,
+    '',
+    'Our billing team will contact you shortly with payment instructions.',
+    '',
+    '— The XeroCode.ai team',
+  ].join('\n');
+
+  const userHtml = `
+    <div style="font-family:system-ui,sans-serif;line-height:1.55;max-width:560px;">
+      <p>Hi ${escapeHtml(displayName)},</p>
+      <p>We received your request to upgrade to the <strong>${escapeHtml(plan)}</strong> plan.</p>
+      <ul>
+        <li><strong>Request #</strong>${requestId}</li>
+        <li><strong>Billing:</strong> ${escapeHtml(periodLabel)}</li>
+        <li><strong>Users:</strong> ${userCount}</li>
+        <li><strong>Estimated total:</strong> ${escapeHtml(currency)} ${escapeHtml(amountDisplay)} (USD $${escapeHtml(amountUsd)})</li>
+      </ul>
+      <p>Our billing team will contact you shortly with payment instructions.</p>
+      <p>— The XeroCode.ai team</p>
+    </div>
+  `;
+
+  if (smtp.isConfigured) {
+    try {
+      await sendMail({ to: userEmail, subject: userSubject, text: userText, html: userHtml, smtp });
+      if (notifyEmail) {
+        await sendMail({
+          to: notifyEmail,
+          subject: `[Upgrade request #${requestId}] ${plan} — ${userEmail}`,
+          text: userText,
+          html: userHtml,
+          smtp,
+        });
+      }
+    } catch (e) {
+      emailNote = e instanceof Error ? e.message : 'Confirmation email could not be sent.';
+    }
+  } else {
+    emailNote = 'SMTP not configured; request saved without email.';
+  }
+  return emailNote;
+}
+
+export async function sendEnterpriseLeadEmails({
+  leadId,
+  userEmail,
+  userName,
+  billingPeriod,
+  userCount,
+  currency,
+  message,
+  teamEmail,
+  adminEmail,
+  smtp = getSmtpConfig(),
+}) {
+  const displayName = String(userName || userEmail).trim() || 'there';
+  const periodLabel = billingPeriod === 'annual' ? 'Annual' : 'Monthly';
+  let emailNote = '';
+
+  const userSubject = `XeroCode.ai — Enterprise inquiry received (#${leadId})`;
+  const userText = [
+    `Hi ${displayName},`,
+    '',
+    'Thank you for your Enterprise plan inquiry. Our team has received your message and will respond shortly.',
+    '',
+    `Reference #${leadId}`,
+    `Preferred billing: ${periodLabel}`,
+    `Users: ${userCount}`,
+    `Currency preference: ${currency}`,
+    '',
+    'Your message:',
+    message,
+    '',
+    `We copied ${teamEmail} on this inquiry.`,
+    '',
+    '— The XeroCode.ai team',
+  ].join('\n');
+
+  const userHtml = `
+    <div style="font-family:system-ui,sans-serif;line-height:1.55;max-width:560px;">
+      <p>Hi ${escapeHtml(displayName)},</p>
+      <p>Thank you for your <strong>Enterprise</strong> plan inquiry. Our team will respond shortly.</p>
+      <p><strong>Reference #${leadId}</strong></p>
+      <p><strong>Billing:</strong> ${escapeHtml(periodLabel)} · <strong>Users:</strong> ${userCount} · <strong>Currency:</strong> ${escapeHtml(currency)}</p>
+      <p style="white-space:pre-wrap;background:#f8fafc;padding:12px;border-radius:8px;">${escapeHtml(message)}</p>
+      <p>— The XeroCode.ai team</p>
+    </div>
+  `;
+
+  const teamSubject = `[Enterprise lead #${leadId}] ${userEmail}`;
+  const teamText = [
+    `Enterprise lead #${leadId}`,
+    `From: ${displayName} <${userEmail}>`,
+    `Billing: ${periodLabel}`,
+    `Users: ${userCount}`,
+    `Currency: ${currency}`,
+    '',
+    message,
+  ].join('\n');
+
+  const teamHtml = `
+    <div style="font-family:system-ui,sans-serif;line-height:1.55;max-width:640px;">
+      <h2>Enterprise lead #${leadId}</h2>
+      <p><strong>From:</strong> ${escapeHtml(displayName)} &lt;${escapeHtml(userEmail)}&gt;</p>
+      <p><strong>Billing:</strong> ${escapeHtml(periodLabel)} · <strong>Users:</strong> ${userCount} · <strong>Currency:</strong> ${escapeHtml(currency)}</p>
+      <p style="white-space:pre-wrap;background:#f8fafc;padding:12px;border-radius:8px;">${escapeHtml(message)}</p>
+    </div>
+  `;
+
+  if (smtp.isConfigured) {
+    try {
+      await sendMail({ to: userEmail, subject: userSubject, text: userText, html: userHtml, smtp });
+      const recipients = [teamEmail, adminEmail].filter(Boolean).join(',');
+      await sendMail({ to: recipients, subject: teamSubject, text: teamText, html: teamHtml, smtp });
+    } catch (e) {
+      emailNote = e instanceof Error ? e.message : 'Email could not be sent.';
+    }
+  } else {
+    emailNote = 'SMTP not configured; lead saved without email.';
+  }
+  return emailNote;
+}
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')

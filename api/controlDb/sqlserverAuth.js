@@ -6,6 +6,8 @@ import {
   sendPasswordChangedEmail,
   sendSignupWelcomeEmail,
 } from '../lib/smtpMail.js';
+import { assertTenantAllowsLogin, isTenantLoginBlockedError } from '../lib/tenantLoginAccess.js';
+import { resolveTenantNameFromEmail } from '../lib/tenantNameFromEmail.js';
 import { closeControlSqlServer, connectToControlSqlServer } from './sqlserver.js';
 
 const hashPassword = (password) => {
@@ -114,6 +116,18 @@ export const ensureSqlServerAuthTables = async (pool) => {
     IF OBJECT_ID(N'dbo.user_profile', N'U') IS NOT NULL AND COL_LENGTH('dbo.user_profile', 'x_url') IS NULL
       ALTER TABLE dbo.user_profile ADD x_url NVARCHAR(MAX) NULL;
   `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.user_profile', N'U') IS NOT NULL AND COL_LENGTH('dbo.user_profile', 'address') IS NULL
+      ALTER TABLE dbo.user_profile ADD address NVARCHAR(500) NULL;
+  `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'company_name') IS NULL
+      ALTER TABLE dbo.tenants ADD company_name NVARCHAR(255) NULL;
+  `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'address') IS NULL
+      ALTER TABLE dbo.tenants ADD address NVARCHAR(500) NULL;
+  `);
 
   await pool.request().query(`
     IF OBJECT_ID(N'dbo.password_reset_otp', N'U') IS NULL
@@ -209,10 +223,10 @@ export const getOrCreateUserAndTenantByEmail = async (emailRaw, fullNameRaw) => 
     pool = await connectToControlSqlServer();
     await ensureSqlServerAuthTables(pool);
 
-    const domain = email.includes('@') ? email.split('@')[1] : email;
+    const tenantName = resolveTenantNameFromEmail(email);
     let tenantId = null;
 
-    const tenantHit = await pool.request().input('name', sql.NVarChar, domain).query(`
+    const tenantHit = await pool.request().input('name', sql.NVarChar, tenantName).query(`
       SELECT TOP 1 id FROM dbo.tenants WHERE name = @name
     `);
     if (tenantHit.recordset?.length) {
@@ -222,7 +236,7 @@ export const getOrCreateUserAndTenantByEmail = async (emailRaw, fullNameRaw) => 
       const tenantInsert = await pool
         .request()
         .input('id', sql.Int, tenantNextId)
-        .input('name', sql.NVarChar, domain || 'default')
+        .input('name', sql.NVarChar, tenantName)
         .query(`
           INSERT INTO dbo.tenants (id, name, created_at) VALUES (@id, @name, SYSDATETIME());
           SELECT @id AS id;
@@ -258,6 +272,10 @@ export const getOrCreateUserAndTenantByEmail = async (emailRaw, fullNameRaw) => 
           INSERT INTO dbo.user_profile (id, tenant_id, full_name, email, created_at, updated_at)
           VALUES (@id, @tenantId, @fullName, @email, SYSDATETIME(), SYSDATETIME())
         `);
+    }
+
+    if (tenantId) {
+      await assertTenantAllowsLogin(pool, tenantId);
     }
 
     return { userId, tenantId };
@@ -345,6 +363,9 @@ export const loginUser = async (req, res) => {
     await getOrCreateUserAndTenantByEmail(email, row.full_name || email);
     return res.json({ ok: true, message: 'Login successful.', user: normalizeAuthResponseUser(row, 'local') });
   } catch (error) {
+    if (isTenantLoginBlockedError(error)) {
+      return res.status(403).json({ ok: false, message: error.message });
+    }
     const message = error instanceof Error ? error.message : 'Unable to login.';
     return res.status(500).json({ ok: false, message });
   } finally {
@@ -393,6 +414,9 @@ export const loginWithGoogle = async (req, res) => {
     await getOrCreateUserAndTenantByEmail(email, row?.full_name || fullName || email);
     return res.json({ ok: true, message: 'Google login successful.', user: normalizeAuthResponseUser(row, 'google') });
   } catch (error) {
+    if (isTenantLoginBlockedError(error)) {
+      return res.status(403).json({ ok: false, message: error.message });
+    }
     const message = error instanceof Error ? error.message : 'Unable to login with Google.';
     return res.status(500).json({ ok: false, message });
   } finally {
@@ -470,6 +494,9 @@ export const loginWithGithub = async (req, res) => {
     await getOrCreateUserAndTenantByEmail(email, row?.full_name || fullName || email);
     return res.json({ ok: true, message: 'GitHub login successful.', user: normalizeAuthResponseUser(row, 'github') });
   } catch (error) {
+    if (isTenantLoginBlockedError(error)) {
+      return res.status(403).json({ ok: false, message: error.message });
+    }
     const message = error instanceof Error ? error.message : 'Unable to login with GitHub.';
     return res.status(500).json({ ok: false, message });
   } finally {
@@ -664,13 +691,19 @@ export const getUserProfile = async (req, res) => {
     pool = await connectToControlSqlServer();
     await ensureSqlServerAuthTables(pool);
     const result = await pool.request().input('email', sql.NVarChar, email).query(`
-      SELECT TOP 1 id, full_name, email, phone, company, role_title, bio, avatar_url,
-        slack_url, discord_url, linkedin_url, x_url
-      FROM dbo.user_profile
-      WHERE email = @email
+      SELECT TOP 1
+        u.id, u.full_name, u.email, u.phone, u.company, u.address, u.role_title, u.bio, u.avatar_url,
+        u.slack_url, u.discord_url, u.linkedin_url, u.x_url,
+        t.company_name AS tenant_company_name,
+        t.address AS tenant_address
+      FROM dbo.user_profile u
+      LEFT JOIN dbo.tenants t ON t.id = u.tenant_id
+      WHERE u.email = @email
     `);
     if (result.recordset?.length) {
       const row = result.recordset[0];
+      const company = String(row.company || row.tenant_company_name || '').trim();
+      const address = String(row.address || row.tenant_address || '').trim();
       return res.json({
         ok: true,
         profile: {
@@ -678,7 +711,8 @@ export const getUserProfile = async (req, res) => {
           fullName: row.full_name ?? '',
           email: row.email ?? '',
           phone: row.phone ?? '',
-          company: row.company ?? '',
+          company,
+          address,
           roleTitle: row.role_title ?? '',
           bio: row.bio ?? '',
           avatarUrl: row.avatar_url ?? '',
@@ -697,6 +731,7 @@ export const getUserProfile = async (req, res) => {
         email: '',
         phone: '',
         company: '',
+        address: '',
         roleTitle: '',
         bio: '',
         avatarUrl: '',
@@ -730,6 +765,7 @@ export const saveUserProfile = async (req, res) => {
   const fullName = String(body.fullName ?? '').trim();
   const phone = String(body.phone ?? '').trim();
   const company = String(body.company ?? '').trim();
+  const address = String(body.address ?? '').trim();
   const roleTitle = String(body.roleTitle ?? '').trim();
   const bio = String(body.bio ?? '').trim();
   const avatarUrl = String(body.avatarUrl ?? '').trim();
@@ -744,17 +780,21 @@ export const saveUserProfile = async (req, res) => {
     pool = await connectToControlSqlServer();
     await ensureSqlServerAuthTables(pool);
     const existing = await pool.request().input('email', sql.NVarChar, email).query(`
-      SELECT TOP 1 id FROM dbo.user_profile WHERE email = @email
+      SELECT TOP 1 id, tenant_id FROM dbo.user_profile WHERE email = @email
     `);
     let id = 0;
+    let tenantId = ctx.tenantId != null ? Number(ctx.tenantId) : null;
     if (existing.recordset?.length) {
       id = Number(existing.recordset[0].id) || 0;
+      const profileTenantId = Number(existing.recordset[0].tenant_id) || null;
+      if (profileTenantId) tenantId = profileTenantId;
       await pool
         .request()
         .input('id', sql.Int, id)
         .input('fullName', sql.NVarChar, fullName)
         .input('phone', sql.NVarChar, phone || null)
         .input('company', sql.NVarChar, company || null)
+        .input('address', sql.NVarChar, address || null)
         .input('roleTitle', sql.NVarChar, roleTitle || null)
         .input('bio', sql.NVarChar(sql.MAX), bio || null)
         .input('avatarUrl', sql.NVarChar(sql.MAX), avatarUrl || null)
@@ -763,20 +803,26 @@ export const saveUserProfile = async (req, res) => {
         .input('linkedinUrl', sql.NVarChar(sql.MAX), linkedinUrl || null)
         .input('xUrl', sql.NVarChar(sql.MAX), xUrl || null).query(`
           UPDATE dbo.user_profile
-          SET full_name = @fullName, phone = @phone, company = @company, role_title = @roleTitle, bio = @bio, avatar_url = @avatarUrl,
+          SET full_name = @fullName, phone = @phone, company = @company, address = @address, role_title = @roleTitle, bio = @bio, avatar_url = @avatarUrl,
               slack_url = @slackUrl, discord_url = @discordUrl, linkedin_url = @linkedinUrl, x_url = @xUrl,
               updated_at = SYSDATETIME()
           WHERE id = @id
         `);
     } else {
       id = await nextUserId(pool);
+      if (!tenantId) {
+        const resolved = await getOrCreateUserAndTenantByEmail(email, fullName);
+        tenantId = resolved.tenantId;
+      }
       await pool
         .request()
         .input('id', sql.Int, id)
+        .input('tenantId', sql.Int, tenantId)
         .input('fullName', sql.NVarChar, fullName)
         .input('email', sql.NVarChar, email)
         .input('phone', sql.NVarChar, phone || null)
         .input('company', sql.NVarChar, company || null)
+        .input('address', sql.NVarChar, address || null)
         .input('roleTitle', sql.NVarChar, roleTitle || null)
         .input('bio', sql.NVarChar(sql.MAX), bio || null)
         .input('avatarUrl', sql.NVarChar(sql.MAX), avatarUrl || null)
@@ -785,9 +831,21 @@ export const saveUserProfile = async (req, res) => {
         .input('linkedinUrl', sql.NVarChar(sql.MAX), linkedinUrl || null)
         .input('xUrl', sql.NVarChar(sql.MAX), xUrl || null).query(`
           INSERT INTO dbo.user_profile
-            (id, full_name, email, phone, company, role_title, bio, avatar_url, slack_url, discord_url, linkedin_url, x_url, created_at, updated_at)
+            (id, tenant_id, full_name, email, phone, company, address, role_title, bio, avatar_url, slack_url, discord_url, linkedin_url, x_url, created_at, updated_at)
           VALUES
-            (@id, @fullName, @email, @phone, @company, @roleTitle, @bio, @avatarUrl, @slackUrl, @discordUrl, @linkedinUrl, @xUrl, SYSDATETIME(), SYSDATETIME())
+            (@id, @tenantId, @fullName, @email, @phone, @company, @address, @roleTitle, @bio, @avatarUrl, @slackUrl, @discordUrl, @linkedinUrl, @xUrl, SYSDATETIME(), SYSDATETIME())
+        `);
+    }
+    if (tenantId) {
+      await pool
+        .request()
+        .input('tid', sql.Int, tenantId)
+        .input('companyName', sql.NVarChar, company || null)
+        .input('tenantAddress', sql.NVarChar, address || null)
+        .query(`
+          UPDATE dbo.tenants
+          SET company_name = @companyName, address = @tenantAddress
+          WHERE id = @tid
         `);
     }
     return res.json({
@@ -799,6 +857,7 @@ export const saveUserProfile = async (req, res) => {
         email,
         phone,
         company,
+        address,
         roleTitle,
         bio,
         avatarUrl,

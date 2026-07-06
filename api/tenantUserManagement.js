@@ -34,6 +34,42 @@ export const ensureTenantUserManagementTables = async (pool) => {
       ALTER TABLE dbo.user_profile ADD is_tenant_admin BIT NOT NULL DEFAULT 0;
   `);
   await pool.request().query(`
+    IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'company_name') IS NULL
+      ALTER TABLE dbo.tenants ADD company_name NVARCHAR(255) NULL;
+  `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'address') IS NULL
+      ALTER TABLE dbo.tenants ADD address NVARCHAR(500) NULL;
+  `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'subscription_plan') IS NULL
+      ALTER TABLE dbo.tenants ADD subscription_plan NVARCHAR(32) NOT NULL CONSTRAINT DF_tenants_subscription_plan DEFAULT 'starter';
+  `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'user_license_limit') IS NULL
+      ALTER TABLE dbo.tenants ADD user_license_limit INT NOT NULL CONSTRAINT DF_tenants_user_license_limit DEFAULT 5;
+  `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'is_active') IS NULL
+      ALTER TABLE dbo.tenants ADD is_active BIT NOT NULL CONSTRAINT DF_tenants_is_active DEFAULT 1;
+  `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'is_deleted') IS NULL
+      ALTER TABLE dbo.tenants ADD is_deleted BIT NOT NULL CONSTRAINT DF_tenants_is_deleted DEFAULT 0;
+  `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'status_reason') IS NULL
+      ALTER TABLE dbo.tenants ADD status_reason NVARCHAR(500) NULL;
+  `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'status_updated_at') IS NULL
+      ALTER TABLE dbo.tenants ADD status_updated_at BIGINT NULL;
+  `);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'status_updated_by_email') IS NULL
+      ALTER TABLE dbo.tenants ADD status_updated_by_email NVARCHAR(255) NULL;
+  `);
+  await pool.request().query(`
     IF OBJECT_ID(N'dbo.user_project_grants', N'U') IS NULL
     BEGIN
       CREATE TABLE dbo.user_project_grants (
@@ -183,6 +219,226 @@ export const listTenantUsers = async (req, res) => {
   }
 };
 
+const PLAN_LICENSE_DEFAULTS = {
+  starter: 1,
+  builder: 5,
+  professional: 20,
+  enterprise: 999,
+};
+
+function normalizeSubscriptionPlan(raw) {
+  const v = String(raw || 'starter').trim().toLowerCase();
+  if (v === 'builder' || v === 'professional' || v === 'enterprise') return v;
+  return 'starter';
+}
+
+async function requirePlatformSuperAdminContext(req, res) {
+  const gate = await requireTenantAdminContext(req, res);
+  if (!gate) return null;
+  if (!gate.ctx.isPlatformSuperAdmin) {
+    await closeControlSqlServer(gate.pool);
+    res.status(403).json({ ok: false, message: 'Platform super-admin access required.' });
+    return null;
+  }
+  return gate;
+}
+
+/** GET /api/platform/customers — tenant accounts for platform billing (super-admin). */
+export const listPlatformCustomers = async (req, res) => {
+  const gate = await requirePlatformSuperAdminContext(req, res);
+  if (!gate) return;
+  const { pool } = gate;
+  try {
+    const result = await pool.request().query(`
+      SELECT
+        t.id AS tenant_id,
+        t.name AS tenant_name,
+        t.company_name,
+        t.address,
+        t.subscription_plan,
+        t.user_license_limit,
+        t.is_active,
+        (SELECT COUNT(*) FROM dbo.user_profile u WHERE u.tenant_id = t.id) AS user_count,
+        admin.id AS primary_user_id,
+        admin.full_name AS primary_full_name,
+        admin.email AS primary_email,
+        admin.phone AS primary_phone,
+        admin.company AS primary_company
+      FROM dbo.tenants t
+      OUTER APPLY (
+        SELECT TOP 1 id, full_name, email, phone, company
+        FROM dbo.user_profile
+        WHERE tenant_id = t.id AND is_tenant_admin = 1
+        ORDER BY id ASC
+      ) admin
+      WHERE ISNULL(t.is_deleted, 0) = 0
+      ORDER BY t.id ASC
+    `);
+    const customers = (result.recordset || []).map((row) => {
+      const plan = normalizeSubscriptionPlan(row.subscription_plan);
+      const licenseLimit =
+        row.user_license_limit != null && Number(row.user_license_limit) > 0
+          ? Number(row.user_license_limit)
+          : PLAN_LICENSE_DEFAULTS[plan] ?? 5;
+      const companyName =
+        String(row.company_name || '').trim() ||
+        String(row.primary_company || '').trim() ||
+        String(row.tenant_name || '').trim();
+      const customerName =
+        String(row.primary_full_name || '').trim() || String(row.tenant_name || '').trim() || companyName;
+      return {
+        tenantId: Number(row.tenant_id),
+        tenantName: String(row.tenant_name || ''),
+        customerName,
+        companyName,
+        address: String(row.address || '').trim(),
+        subscriptionPlan: plan,
+        userLicenseLimit: licenseLimit,
+        userCount: Number(row.user_count) || 0,
+        primaryUserId: row.primary_user_id != null ? Number(row.primary_user_id) : null,
+        primaryEmail: String(row.primary_email || ''),
+        primaryPhone: String(row.primary_phone || ''),
+        isActive: row.is_active == null ? true : Boolean(row.is_active),
+      };
+    });
+    return res.json({ ok: true, customers });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to list platform customers.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+/** PATCH /api/platform/customers/:tenantId/status — activate or inactivate a customer tenant. */
+export const updatePlatformCustomerStatus = async (req, res) => {
+  const gate = await requirePlatformSuperAdminContext(req, res);
+  if (!gate) return;
+  const { ctx, pool } = gate;
+  const tenantId = Number(req.params?.tenantId);
+  if (!Number.isFinite(tenantId) || tenantId <= 0) {
+    await closeControlSqlServer(pool);
+    return res.status(400).json({ ok: false, message: 'Invalid tenant id.' });
+  }
+  const body = req.body || {};
+  const isActive = body.isActive === true || body.isActive === 1 || body.isActive === '1';
+  const reason = String(body.reason || '').trim();
+  if (!reason) {
+    await closeControlSqlServer(pool);
+    return res.status(400).json({ ok: false, message: 'Reason is required.' });
+  }
+  try {
+    const exists = await pool.request().input('tid', sql.Int, tenantId).query(`
+      SELECT TOP 1 id, is_active FROM dbo.tenants WHERE id = @tid AND ISNULL(is_deleted, 0) = 0
+    `);
+    if (!exists.recordset?.length) {
+      return res.status(404).json({ ok: false, message: 'Customer not found.' });
+    }
+    const now = Date.now();
+    await pool
+      .request()
+      .input('tid', sql.Int, tenantId)
+      .input('isActive', sql.Bit, isActive ? 1 : 0)
+      .input('reason', sql.NVarChar, reason)
+      .input('updatedAt', sql.BigInt, now)
+      .input('updatedBy', sql.NVarChar, ctx.email || null)
+      .query(`
+        UPDATE dbo.tenants
+        SET is_active = @isActive,
+            status_reason = @reason,
+            status_updated_at = @updatedAt,
+            status_updated_by_email = @updatedBy
+        WHERE id = @tid
+      `);
+    return res.json({ ok: true, tenantId, isActive });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to update customer status.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+/** DELETE /api/platform/customers/:tenantId — soft-delete a customer tenant. */
+export const deletePlatformCustomer = async (req, res) => {
+  const gate = await requirePlatformSuperAdminContext(req, res);
+  if (!gate) return;
+  const { ctx, pool } = gate;
+  const tenantId = Number(req.params?.tenantId);
+  if (!Number.isFinite(tenantId) || tenantId <= 0) {
+    await closeControlSqlServer(pool);
+    return res.status(400).json({ ok: false, message: 'Invalid tenant id.' });
+  }
+  if (Number(ctx.tenantId) === tenantId) {
+    await closeControlSqlServer(pool);
+    return res.status(400).json({ ok: false, message: 'You cannot delete your own workspace.' });
+  }
+  const confirmText = String(req.body?.confirmText ?? '').trim().toLowerCase();
+  if (confirmText !== 'delete') {
+    await closeControlSqlServer(pool);
+    return res.status(400).json({ ok: false, message: 'Type delete to confirm removal.' });
+  }
+  try {
+    const exists = await pool.request().input('tid', sql.Int, tenantId).query(`
+      SELECT TOP 1 id FROM dbo.tenants WHERE id = @tid AND ISNULL(is_deleted, 0) = 0
+    `);
+    if (!exists.recordset?.length) {
+      return res.status(404).json({ ok: false, message: 'Customer not found.' });
+    }
+    const now = Date.now();
+    await pool
+      .request()
+      .input('tid', sql.Int, tenantId)
+      .input('updatedAt', sql.BigInt, now)
+      .input('updatedBy', sql.NVarChar, ctx.email || null)
+      .query(`
+        UPDATE dbo.tenants
+        SET is_deleted = 1,
+            is_active = 0,
+            status_reason = 'Deleted by platform admin',
+            status_updated_at = @updatedAt,
+            status_updated_by_email = @updatedBy
+        WHERE id = @tid
+      `);
+    return res.json({ ok: true, tenantId });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to delete customer.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+/** GET /api/platform/customers/:tenantId/users — workspace users for a customer tenant. */
+export const listPlatformCustomerUsers = async (req, res) => {
+  const gate = await requirePlatformSuperAdminContext(req, res);
+  if (!gate) return;
+  const { pool } = gate;
+  const tenantId = Number(req.params?.tenantId);
+  if (!Number.isFinite(tenantId) || tenantId <= 0) {
+    await closeControlSqlServer(pool);
+    return res.status(400).json({ ok: false, message: 'Invalid tenant id.' });
+  }
+  try {
+    const result = await pool
+      .request()
+      .input('tid', sql.Int, tenantId)
+      .query(`
+        SELECT id, full_name, email, phone, is_tenant_admin, created_at, updated_at
+        FROM dbo.user_profile
+        WHERE tenant_id = @tid
+        ORDER BY is_tenant_admin DESC, full_name ASC
+      `);
+    const users = (result.recordset || []).map((row) => mapUserRow(row));
+    return res.json({ ok: true, users });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to list customer users.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
 /** POST /api/tenant/users — create user in admin's tenant */
 export const createTenantUser = async (req, res) => {
   const gate = await requireTenantAdminContext(req, res);
@@ -262,6 +518,7 @@ export const createTenantUser = async (req, res) => {
     await closeControlSqlServer(pool);
   }
 };
+
 
 async function loadUserGrantAccessByType(pool, tenantId, userId) {
   const rs = await pool
@@ -372,6 +629,7 @@ export const listTenantProjects = async (req, res) => {
   }
 };
 
+
 /** GET /api/tenant/users/:userId — full user_profile row for workspace member */
 export const getTenantUser = async (req, res) => {
   const gate = await requireTenantAdminContext(req, res);
@@ -434,6 +692,7 @@ export const getTenantUser = async (req, res) => {
     await closeControlSqlServer(pool);
   }
 };
+
 
 /** PUT /api/tenant/users/:userId — update workspace member profile */
 export const updateTenantUser = async (req, res) => {
@@ -540,6 +799,7 @@ export const updateTenantUser = async (req, res) => {
   }
 };
 
+
 /** DELETE /api/tenant/users/:userId — remove user from workspace */
 export const deleteTenantUser = async (req, res) => {
   const gate = await requireTenantAdminContext(req, res);
@@ -594,6 +854,7 @@ export const deleteTenantUser = async (req, res) => {
   }
 };
 
+
 /** GET /api/tenant/users/:userId/grants */
 export const getTenantUserGrants = async (req, res) => {
   const gate = await requireTenantAdminContext(req, res);
@@ -636,6 +897,7 @@ export const getTenantUserGrants = async (req, res) => {
     await closeControlSqlServer(pool);
   }
 };
+
 
 /** PUT /api/tenant/users/:userId/grants — body: { grants: [{ projectType, projectId, accessLevel }] } */
 export const saveTenantUserGrants = async (req, res) => {
@@ -708,6 +970,7 @@ export const saveTenantUserGrants = async (req, res) => {
   }
 };
 
+
 /** GET /api/tenant/my-access — modules the signed-in user may view on welcome dashboard */
 export const getTenantMyAccess = async (req, res) => {
   const ctx = req.context || {};
@@ -750,6 +1013,7 @@ export const getTenantMyAccess = async (req, res) => {
   }
 };
 
+
 /** GET /api/tenant/me — current user admin flag (for showing User Management) */
 export const getTenantMe = async (req, res) => {
   const ctx = req.context || {};
@@ -777,3 +1041,4 @@ export const getTenantMe = async (req, res) => {
     await closeControlSqlServer(pool);
   }
 };
+
