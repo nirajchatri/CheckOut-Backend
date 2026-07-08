@@ -151,6 +151,11 @@ export function resolveWebsiteProductionApiBaseUrl(env = process.env) {
   }
 
   const production = loadApiEndpointsConfig().production ?? {};
+  // When the website host proxies /api (IIS web.config, nginx), use same-origin relative URLs.
+  if (production.sameOriginApi === true) {
+    return undefined;
+  }
+
   const websiteUrl = String(production.websiteApiBaseUrl ?? '').trim();
   if (websiteUrl) {
     return websiteUrl.replace(/\/$/, '');
