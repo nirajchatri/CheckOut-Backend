@@ -62,18 +62,17 @@ const DEFAULT_SETTINGS = {
   brandName: 'XeroCode.ai',
   tagline: 'AI automation for technical teams',
   navLinks: [
-    { label: 'Product', href: '#product' },
-    { label: 'Automation', href: '#automation' },
-    { label: 'APIs', href: '#apis' },
-    { label: 'Agents', href: '#agents' },
-    { label: 'Pricing', href: '#pricing' },
+    { label: 'Platform', href: '/platform' },
+    { label: 'Solution', href: '/solution' },
+    { label: 'Pricing', href: '/pricing' },
+    { label: 'Resources', href: '/resources' },
   ],
   footerLinks: [
-    { label: 'Documentation', href: '#' },
-    { label: 'Privacy', href: '#' },
-    { label: 'Contact', href: 'mailto:hello@xerocode.ai' },
+    { label: 'Documentation', href: '/resources' },
+    { label: 'Privacy', href: '/privacy' },
+    { label: 'Contact', href: '/contact' },
   ],
-  ctaPrimary: { label: 'Start building', href: 'http://localhost:3000' },
+  ctaPrimary: { label: 'Start building', href: 'https://apps.xerocode.ai' },
   ctaSecondary: { label: 'Book a demo', href: '#contact' },
 };
 
@@ -88,7 +87,7 @@ const DEFAULT_HOME_SECTIONS = [
       'Design agentic workflows, publish blueprint APIs, and build live dashboards — with guardrails, MCP servers, and SQL-backed workspace data.',
     body_json: {
       badge: 'Workflow automation · APIs · Agents',
-      primaryCta: { label: 'Open Studio', href: 'http://localhost:3000' },
+      primaryCta: { label: 'Open Studio', href: 'https://apps.xerocode.ai' },
       secondaryCta: { label: 'Watch overview', href: '#product' },
       highlights: ['Visual + code', 'MS SQL workspace', 'Enterprise-ready'],
     },
@@ -235,7 +234,7 @@ const DEFAULT_HOME_SECTIONS = [
     title: 'Ready to automate your stack?',
     subtitle: 'Open the studio, connect a datasource, and publish your first workflow in minutes.',
     body_json: {
-      primaryCta: { label: 'Launch XeroCode Studio', href: 'http://localhost:3000' },
+      primaryCta: { label: 'Launch XeroCode Studio', href: 'https://apps.xerocode.ai' },
       secondaryCta: { label: 'Contact sales', href: 'mailto:hello@xerocode.ai' },
     },
     sort_order: 70,

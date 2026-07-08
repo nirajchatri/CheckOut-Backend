@@ -1,4 +1,18 @@
 import nodemailer from 'nodemailer';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEBSITE_LOGO_CID = 'xerocode-logo@xerocode.ai';
+const WEBSITE_LOGO_PATH = path.resolve(__dirname, '../../../website/public/xerocode-logo-dark.png');
+
+function getWebsiteEmailLogoAttachment() {
+  return {
+    filename: 'xerocode-logo-dark.png',
+    path: WEBSITE_LOGO_PATH,
+    cid: WEBSITE_LOGO_CID,
+  };
+}
 
 export const getSmtpConfig = (env = process.env) => {
   const host = String(env.SMTP_HOST || 'smtp.gmail.com').trim();
@@ -26,7 +40,7 @@ export const getStudioLoginUrl = (env = process.env) => {
   return url.replace(/\/$/, '');
 };
 
-export async function sendMail({ to, subject, text, html, smtp = getSmtpConfig() }) {
+export async function sendMail({ to, subject, text, html, attachments, smtp = getSmtpConfig() }) {
   if (!smtp.isConfigured) {
     throw new Error('SMTP password is missing. Set SMTP_PASS (or GMAIL_APP_PASSWORD).');
   }
@@ -43,6 +57,7 @@ export async function sendMail({ to, subject, text, html, smtp = getSmtpConfig()
       subject,
       text,
       html,
+      attachments,
     });
   } catch (error) {
     throw new Error(formatSmtpSendError(error));
@@ -358,6 +373,191 @@ export async function sendEnterpriseLeadEmails({
     }
   } else {
     emailNote = 'SMTP not configured; lead saved without email.';
+  }
+  return emailNote;
+}
+
+const WEBSITE_FEATURES = [
+  {
+    title: 'Automation Studio',
+    description: 'Orchestrate webhooks, APIs, LLMs, MCP tools, and guardrails on a live workflow canvas.',
+  },
+  {
+    title: 'API Builder',
+    description: 'Generate REST blueprints from your database, publish slugs, and test with Bearer JWT.',
+  },
+  {
+    title: 'Agent Builder',
+    description: 'Standalone and managerial agents with chat, tools, and publishable public links.',
+  },
+  {
+    title: 'Design Studio',
+    description: 'Ship dashboards and UI when you do not want to write everything by hand.',
+  },
+  {
+    title: 'Connectors & MCP',
+    description: 'Plug into repos, tickets, cloud, and messaging so work moves end to end.',
+  },
+];
+
+function websiteEmailShell({ title, bodyHtml }) {
+  const featureRows = WEBSITE_FEATURES.map(
+    (f) => `
+      <tr>
+        <td style="padding:10px 0;border-bottom:1px solid rgba(29,29,27,0.08);">
+          <div style="font-weight:700;color:#1d1d1b;font-size:15px;">${escapeHtml(f.title)}</div>
+          <div style="color:#666663;font-size:13px;margin-top:4px;line-height:1.45;">${escapeHtml(f.description)}</div>
+        </td>
+      </tr>`
+  ).join('');
+
+  return `
+<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:0;background:#f9f8f6;">
+  <div style="font-family:'Open Sauce Sans',Segoe UI,Helvetica Neue,Arial,sans-serif;background:#f9f8f6;color:#1d1d1b;padding:32px 16px;">
+    <div style="max-width:580px;margin:0 auto;background:#ffffff;border:1px solid rgba(29,29,27,0.12);border-radius:14px;overflow:hidden;">
+      <div style="padding:22px 28px;background:#1d1d1b;color:#f9f8f6;">
+        <img src="cid:${WEBSITE_LOGO_CID}" alt="xerocode.ai" width="180" height="42" style="display:block;height:42px;width:auto;max-width:180px;border:0;outline:none;text-decoration:none;" />
+        <div style="margin-top:10px;font-size:13px;color:rgba(249,248,246,0.78);">The AI platform to automate, integrate, and ship faster.</div>
+      </div>
+      <div style="padding:28px;">
+        <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;font-weight:700;">${escapeHtml(title)}</h1>
+        ${bodyHtml}
+        <div style="margin:28px 0 8px;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#d97757;">
+          What you can build with XeroCode
+        </div>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+          ${featureRows}
+        </table>
+        <div style="margin-top:28px;">
+          <a href="https://apps.xerocode.ai" style="display:inline-block;background:#1d1d1b;color:#f9f8f6;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:700;font-size:14px;">
+            Open XeroCode Studio
+          </a>
+        </div>
+        <p style="margin:24px 0 0;color:#666663;font-size:13px;line-height:1.5;">— The XeroCode.ai team</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+/**
+ * Send branded website contact / demo request emails to the sales inbox and the customer.
+ * @returns {Promise<string>} emailNote (empty when both sends succeed)
+ */
+export async function sendWebsiteContactEmails({
+  name,
+  email,
+  mobile,
+  address,
+  message,
+  intent = 'contact',
+  salesEmail = 'niraj@xerocode.ai',
+  smtp = getSmtpConfig(),
+}) {
+  const displayName = String(name || '').trim() || 'there';
+  const userEmail = String(email || '').trim().toLowerCase();
+  const intentLabel = intent === 'demo' ? 'Book a Demo' : 'Contact Sales';
+  let emailNote = '';
+
+  const detailRows = [
+    ['Name', displayName],
+    ['Email', userEmail],
+    ['Mobile', String(mobile || '').trim() || '—'],
+    ['Address', String(address || '').trim() || '—'],
+  ]
+    .map(
+      ([label, value]) =>
+        `<tr><td style="padding:6px 0;width:110px;color:#666663;font-size:13px;vertical-align:top;">${escapeHtml(label)}</td><td style="padding:6px 0;font-size:14px;font-weight:600;color:#1d1d1b;">${escapeHtml(value)}</td></tr>`
+    )
+    .join('');
+
+  const messageBlock = `
+    <div style="margin:16px 0 0;padding:14px 16px;background:#f0eeeb;border-radius:10px;border:1px solid rgba(29,29,27,0.08);">
+      <div style="font-size:12px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;color:#666663;margin-bottom:8px;">Message</div>
+      <div style="white-space:pre-wrap;font-size:14px;line-height:1.55;color:#1d1d1b;">${escapeHtml(message)}</div>
+    </div>`;
+
+  const customerSubject = `XeroCode.ai — We received your ${intentLabel} request`;
+  const customerText = [
+    `Hi ${displayName},`,
+    '',
+    `Thanks for your ${intentLabel} request. Our team will follow up shortly.`,
+    '',
+    'XeroCode.ai is the AI platform to automate, integrate, and ship faster.',
+    '',
+    'Features:',
+    ...WEBSITE_FEATURES.map((f) => `- ${f.title}: ${f.description}`),
+    '',
+    'Open Studio: https://apps.xerocode.ai',
+    '',
+    '— The XeroCode.ai team',
+  ].join('\n');
+
+  const customerHtml = websiteEmailShell({
+    title: `Thanks, ${displayName}`,
+    bodyHtml: `
+      <p style="margin:0 0 12px;font-size:15px;line-height:1.55;color:#1d1d1b;">
+        We received your <strong>${escapeHtml(intentLabel)}</strong> request and will get back to you soon.
+      </p>
+      <p style="margin:0 0 12px;font-size:15px;line-height:1.55;color:#1d1d1b;">
+        XeroCode helps teams automate workflows, build APIs and agents, and ship faster — with code when you need it, and UI when you don't.
+      </p>
+      ${messageBlock}`,
+  });
+
+  const salesSubject = `[Website ${intentLabel}] ${displayName} <${userEmail}>`;
+  const salesText = [
+    `New website ${intentLabel} request`,
+    '',
+    `Name: ${displayName}`,
+    `Email: ${userEmail}`,
+    `Mobile: ${String(mobile || '').trim() || '—'}`,
+    `Address: ${String(address || '').trim() || '—'}`,
+    '',
+    'Message:',
+    String(message || ''),
+  ].join('\n');
+
+  const salesHtml = websiteEmailShell({
+    title: `New ${intentLabel} request`,
+    bodyHtml: `
+      <p style="margin:0 0 14px;font-size:15px;line-height:1.55;color:#1d1d1b;">
+        A visitor submitted the website form. Reply to the customer at <a href="mailto:${escapeHtml(userEmail)}" style="color:#d97757;">${escapeHtml(userEmail)}</a>.
+      </p>
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;margin-bottom:8px;">
+        ${detailRows}
+      </table>
+      ${messageBlock}`,
+  });
+
+  if (!smtp.isConfigured) {
+    return 'SMTP not configured; contact request was not emailed.';
+  }
+
+  const logoAttachment = getWebsiteEmailLogoAttachment();
+
+  try {
+    await sendMail({
+      to: userEmail,
+      subject: customerSubject,
+      text: customerText,
+      html: customerHtml,
+      attachments: [logoAttachment],
+      smtp,
+    });
+    await sendMail({
+      to: salesEmail,
+      subject: salesSubject,
+      text: salesText,
+      html: salesHtml,
+      attachments: [logoAttachment],
+      smtp,
+    });
+  } catch (e) {
+    emailNote = e instanceof Error ? e.message : 'Email could not be sent.';
   }
   return emailNote;
 }

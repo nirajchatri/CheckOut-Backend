@@ -64,6 +64,7 @@ import {
   saveWebsiteSection,
   saveWebsiteSettings,
 } from './websiteCms.js';
+import { submitWebsiteContact } from './websiteContact.js';
 import {
   getPublicBuilderApp,
   getPublicBuilderAppFkLookup,
@@ -236,6 +237,7 @@ apiRouter.get('/public/builder-apps/:slug', getPublicBuilderApp);
 /** Marketing site CMS (SQL Server) — public read */
 apiRouter.get('/website/page', getPublicWebsitePage);
 apiRouter.get('/website/page/:slug', getPublicWebsitePage);
+apiRouter.post('/website/contact', submitWebsiteContact);
 apiRouter.get('/public/builder-apps/:slug/table-foreign-keys', getPublicBuilderAppTableForeignKeys);
 apiRouter.get('/public/builder-apps/:slug/fk-lookup', getPublicBuilderAppFkLookup);
 apiRouter.get('/public/builder-apps/:slug/table-data', getPublicBuilderAppTableData);
