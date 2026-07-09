@@ -64,6 +64,12 @@ import {
   saveWebsiteSection,
   saveWebsiteSettings,
 } from './websiteCms.js';
+import {
+  getCmsAuthStatus,
+  loginCmsAdmin,
+  requestCmsAuthOtp,
+  setCmsPasswordWithOtp,
+} from './websiteCmsAuth.js';
 import { submitWebsiteContact } from './websiteContact.js';
 import {
   getPublicBuilderApp,
@@ -310,6 +316,10 @@ apiRouter.post('/platform/pricing/enterprise-lead', submitPlatformEnterpriseLead
 apiRouter.get('/website/cms', listWebsiteCmsAdmin);
 apiRouter.post('/website/cms/sections', saveWebsiteSection);
 apiRouter.put('/website/cms/settings', saveWebsiteSettings);
+apiRouter.post('/website/cms/auth/status', getCmsAuthStatus);
+apiRouter.post('/website/cms/auth/request-otp', requestCmsAuthOtp);
+apiRouter.post('/website/cms/auth/set-password', setCmsPasswordWithOtp);
+apiRouter.post('/website/cms/auth/login', loginCmsAdmin);
 
 apiRouter.get('/connections/list', listConnectionProfiles);
 apiRouter.get('/connections/list-all', listAllWorkspaceConnectionProfiles);

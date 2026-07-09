@@ -1,5 +1,6 @@
 import sql from 'mssql';
 import { closeControlSqlServer, connectToControlSqlServer } from './controlDb/sqlserver.js';
+import { requireCmsAdmin } from './websiteCmsAuth.js';
 
 const parseJson = (raw) => {
   if (raw == null) return {};
@@ -351,12 +352,10 @@ export const getPublicWebsitePage = async (req, res) => {
   }
 };
 
-/** Admin: list pages + sections (requires signed-in studio user) */
+/** Admin: list pages + sections (requires CMS session) */
 export const listWebsiteCmsAdmin = async (req, res) => {
-  const ctx = req.context || {};
-  if (!ctx.email) {
-    return res.status(401).json({ ok: false, message: 'Sign in required for CMS admin.' });
-  }
+  const admin = requireCmsAdmin(req, res);
+  if (!admin) return;
   let pool;
   try {
     pool = await connectToControlSqlServer();
@@ -412,10 +411,8 @@ export const listWebsiteCmsAdmin = async (req, res) => {
 
 /** Admin: upsert section */
 export const saveWebsiteSection = async (req, res) => {
-  const ctx = req.context || {};
-  if (!ctx.email) {
-    return res.status(401).json({ ok: false, message: 'Sign in required for CMS admin.' });
-  }
+  const admin = requireCmsAdmin(req, res);
+  if (!admin) return;
   const section = req.body?.section ?? req.body;
   const id = String(section?.id || '').trim() || `sec-${Date.now()}`;
   const pageSlug = String(section?.pageSlug || section?.page_slug || 'home').trim();
@@ -462,10 +459,8 @@ export const saveWebsiteSection = async (req, res) => {
 
 /** Admin: update site settings JSON */
 export const saveWebsiteSettings = async (req, res) => {
-  const ctx = req.context || {};
-  if (!ctx.email) {
-    return res.status(401).json({ ok: false, message: 'Sign in required for CMS admin.' });
-  }
+  const admin = requireCmsAdmin(req, res);
+  if (!admin) return;
   const value = req.body?.value ?? req.body?.settings ?? req.body;
   const updatedAt = Date.now();
   let pool;
