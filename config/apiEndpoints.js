@@ -164,6 +164,24 @@ export function resolveWebsiteProductionApiBaseUrl(env = process.env) {
   return resolveProductionApiBaseUrl(env);
 }
 
+/** Public API host used when the website /api proxy is unavailable. */
+export function resolveWebsiteApiFallbackUrl(env = process.env) {
+  const fromEnv = String(
+    env.VITE_API_FALLBACK_URL ?? env.VITE_API_BASE_URL ?? env.API_PUBLIC_BASE_URL ?? ''
+  ).trim();
+  if (fromEnv) {
+    return fromEnv.replace(/\/$/, '');
+  }
+
+  const production = loadApiEndpointsConfig().production ?? {};
+  const websiteUrl = String(production.websiteApiBaseUrl ?? '').trim();
+  if (websiteUrl) {
+    return websiteUrl.replace(/\/$/, '');
+  }
+
+  return resolveProductionApiBaseUrl(env);
+}
+
 export function listReachableApiUrls(bindHost, listenPort) {
   const urls = new Set();
   if (bindHost && bindHost !== '0.0.0.0') {
