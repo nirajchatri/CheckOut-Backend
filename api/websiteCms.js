@@ -59,6 +59,61 @@ export const ensureWebsiteCmsTables = async (pool) => {
   `);
 };
 
+const DEFAULT_MARQUEE = {
+  title: 'All your AI tools in',
+  titleHighlight: 'one place.',
+  subtitle: 'Connect the models and platforms your team already uses.',
+  partners: [
+    { id: 'mp-gemini', name: 'Google Gemini', file: '/partners/gemini.svg', sortOrder: 0, isVisible: true },
+    { id: 'mp-chatgpt', name: 'ChatGPT', file: '/partners/chatgpt.svg', sortOrder: 1, isVisible: true },
+    { id: 'mp-anthropic', name: 'Anthropic', file: '/partners/anthropic.svg', sortOrder: 2, isVisible: true },
+    { id: 'mp-cohere', name: 'Cohere', file: '/partners/cohere.svg', sortOrder: 3, isVisible: true },
+    { id: 'mp-llama', name: 'Meta Llama', file: '/partners/llama.svg', sortOrder: 4, isVisible: true },
+    { id: 'mp-groq', name: 'Groq', file: '/partners/groq.svg', sortOrder: 5, isVisible: true },
+    { id: 'mp-npci', name: 'NPCI', file: '/partners/npci.svg', sortOrder: 6, isVisible: true },
+    { id: 'mp-razorpay', name: 'Razorpay', file: '/partners/razorpay.svg', sortOrder: 7, isVisible: true },
+  ],
+};
+
+function normalizeMarqueeSettings(raw) {
+  const merged = { ...DEFAULT_MARQUEE, ...(raw && typeof raw === 'object' ? raw : {}) };
+  const partners = Array.isArray(merged.partners) ? merged.partners : DEFAULT_MARQUEE.partners;
+  merged.partners = partners
+    .map((partner, index) => ({
+      id: String(partner?.id || `mp-${index}`),
+      name: String(partner?.name || '').trim(),
+      file: partner?.file ? String(partner.file).trim() : '',
+      logoUrl: partner?.logoUrl ? String(partner.logoUrl).trim() : '',
+      sortOrder: Number.isFinite(Number(partner?.sortOrder)) ? Number(partner.sortOrder) : index,
+      isVisible: partner?.isVisible !== false,
+    }))
+    .filter((partner) => partner.name)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+  return merged;
+}
+
+async function ensureMarqueeSetting(pool) {
+  const rs = await pool
+    .request()
+    .input('key', sql.NVarChar, 'marquee')
+    .query(`SELECT TOP 1 value_json FROM dbo.website_settings WHERE setting_key = @key`);
+  if (rs.recordset?.[0]) {
+    return normalizeMarqueeSettings(parseJson(rs.recordset[0].value_json));
+  }
+  const now = Date.now();
+  const body = JSON.stringify(DEFAULT_MARQUEE);
+  await pool
+    .request()
+    .input('key', sql.NVarChar, 'marquee')
+    .input('body', sql.NVarChar(sql.MAX), body)
+    .input('updated', sql.BigInt, now)
+    .query(`
+      INSERT INTO dbo.website_settings (setting_key, value_json, updated_at)
+      VALUES (@key, @body, @updated)
+    `);
+  return { ...DEFAULT_MARQUEE };
+}
+
 const DEFAULT_SETTINGS = {
   brandName: 'XeroCode.ai',
   tagline: 'AI automation for technical teams',
@@ -286,6 +341,16 @@ async function seedWebsiteCmsIfEmpty(pool) {
       INSERT INTO dbo.website_settings (setting_key, value_json, updated_at)
       VALUES (@key, @body, @updated)
     `);
+
+  await pool
+    .request()
+    .input('key', sql.NVarChar, 'marquee')
+    .input('body', sql.NVarChar(sql.MAX), JSON.stringify(DEFAULT_MARQUEE))
+    .input('updated', sql.BigInt, now)
+    .query(`
+      INSERT INTO dbo.website_settings (setting_key, value_json, updated_at)
+      VALUES (@key, @body, @updated)
+    `);
 }
 
 /** Public: full page payload for marketing site */
@@ -371,6 +436,7 @@ export const listWebsiteCmsAdmin = async (req, res) => {
       FROM dbo.website_sections ORDER BY page_slug, sort_order ASC
     `);
     const settingsRs = await pool.request().query(`SELECT setting_key, value_json, updated_at FROM dbo.website_settings`);
+    const marquee = await ensureMarqueeSetting(pool);
 
     return res.json({
       ok: true,
@@ -400,6 +466,7 @@ export const listWebsiteCmsAdmin = async (req, res) => {
         value: parseJson(r.value_json),
         updatedAt: Number(r.updated_at) || 0,
       })),
+      marquee,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to list CMS data.';
@@ -481,6 +548,65 @@ export const saveWebsiteSettings = async (req, res) => {
     return res.json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to save settings.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+/** Public: homepage partner marquee */
+export const getPublicMarquee = async (req, res) => {
+  let pool;
+  try {
+    pool = await connectToControlSqlServer();
+    await ensureWebsiteCmsTables(pool);
+    const marquee = await ensureMarqueeSetting(pool);
+    const partners = marquee.partners
+      .filter((partner) => partner.isVisible)
+      .map((partner) => ({
+        name: partner.name,
+        logo: partner.logoUrl || partner.file || '',
+      }))
+      .filter((partner) => partner.logo);
+    return res.json({
+      ok: true,
+      title: marquee.title,
+      titleHighlight: marquee.titleHighlight,
+      subtitle: marquee.subtitle,
+      partners,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to load marquee.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+/** Admin: update marquee logos and copy */
+export const saveMarqueeSettings = async (req, res) => {
+  const admin = requireCmsAdmin(req, res);
+  if (!admin) return;
+  const value = normalizeMarqueeSettings(req.body?.value ?? req.body?.marquee ?? req.body);
+  const updatedAt = Date.now();
+  let pool;
+  try {
+    pool = await connectToControlSqlServer();
+    await ensureWebsiteCmsTables(pool);
+    await pool
+      .request()
+      .input('key', sql.NVarChar, 'marquee')
+      .input('body', sql.NVarChar(sql.MAX), JSON.stringify(value))
+      .input('updated', sql.BigInt, updatedAt)
+      .query(`
+        MERGE dbo.website_settings AS tgt
+        USING (SELECT @key AS setting_key) AS src ON tgt.setting_key = src.setting_key
+        WHEN MATCHED THEN UPDATE SET value_json = @body, updated_at = @updated
+        WHEN NOT MATCHED THEN INSERT (setting_key, value_json, updated_at) VALUES (@key, @body, @updated);
+      `);
+    return res.json({ ok: true, marquee: value });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to save marquee.';
     return res.status(500).json({ ok: false, message });
   } finally {
     await closeControlSqlServer(pool);
