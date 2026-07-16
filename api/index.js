@@ -155,6 +155,7 @@ import {
   submitPlatformEnterpriseLead,
   submitPlatformUpgradeRequest,
 } from './platformPricingRequests.js';
+import { checkTenantCanCreate, getTenantPlanUsage } from './tenantPlanUsage.js';
 
 export const apiRouter = Router();
 
@@ -296,6 +297,8 @@ apiRouter.put('/workspace/helpdesk-tickets', syncHelpdeskTickets);
 
 /** Tenant user management — admins assign project view/edit access. */
 apiRouter.get('/tenant/me', getTenantMe);
+apiRouter.get('/tenant/plan-usage/can-create', checkTenantCanCreate);
+apiRouter.get('/tenant/plan-usage', getTenantPlanUsage);
 apiRouter.get('/tenant/my-access', getTenantMyAccess);
 apiRouter.get('/tenant/users', listTenantUsers);
 apiRouter.post('/tenant/users', createTenantUser);

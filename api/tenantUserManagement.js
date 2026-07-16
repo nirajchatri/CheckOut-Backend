@@ -13,6 +13,7 @@ import { getSmtpConfig, sendWelcomeUserEmail } from './lib/smtpMail.js';
 import {
   isPlatformSuperAdminSession,
 } from './lib/platformSuperAdmin.js';
+import { guardNewResourceCreate, refreshAndSaveTenantPlanUsage } from './lib/planLimits.js';
 
 const ALL_MODULE_TYPES = ['application', 'agent', 'dashboard', 'automation', 'datasource', 'api'];
 
@@ -467,6 +468,8 @@ export const createTenantUser = async (req, res) => {
       }
       return res.status(409).json({ ok: false, message: 'Email is already registered in another workspace.' });
     }
+    const blocked = await guardNewResourceCreate(pool, ctx.tenantId, 'user');
+    if (blocked) return res.status(blocked.status).json(blocked.body);
     const id = await nextUserId(pool);
     const passwordHash = hashPassword(password);
     await pool
@@ -482,6 +485,7 @@ export const createTenantUser = async (req, res) => {
         INSERT INTO dbo.user_profile (id, tenant_id, full_name, email, phone, password_hash, is_tenant_admin, created_at, updated_at)
         VALUES (@id, @tid, @fullName, @email, @phone, @passwordHash, @isAdmin, SYSDATETIME(), SYSDATETIME())
       `);
+    await refreshAndSaveTenantPlanUsage(pool, ctx.tenantId);
 
     let welcomeEmailSent = false;
     let welcomeEmailError = null;

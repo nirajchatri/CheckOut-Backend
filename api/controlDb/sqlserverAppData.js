@@ -9,6 +9,7 @@ import { getSqlServerTableDataForProfile } from '../connections/sqlServerSchema.
 import { getPostgresTableDataForProfile } from '../connections/postgresSchema.js';
 import { getMySqlTableData } from './sqlserverConnections.js';
 import { isPlatformSuperAdminEmail } from '../lib/platformSuperAdmin.js';
+import { guardNewResourceCreate, refreshAndSaveTenantPlanUsage } from '../lib/planLimits.js';
 
 const parsePayload = (raw) => {
   if (raw == null) return {};
@@ -381,10 +382,13 @@ export const saveAppRecord = async (req, res) => {
         WHERE id = @id
       `);
     } else {
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'application');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
       await appReq.query(`
         INSERT INTO dbo.saved_apps (id, tenant_id, owner_user_id, visibility, name, payload, created_at, updated_at)
         VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, ${appCreatedExpr}, ${appUpdatedExpr})
       `);
+      await refreshAndSaveTenantPlanUsage(pool, tenantId);
     }
     return res.json({ ok: true, id });
   } catch (error) {
@@ -792,10 +796,13 @@ export const saveDashboardRecord = async (req, res) => {
         WHERE id = @id
       `);
     } else {
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'dashboard');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
       await dashReq.query(`
         INSERT INTO dbo.saved_dashboards (id, tenant_id, owner_user_id, visibility, name, payload, created_at, updated_at)
         VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, ${dashCreatedExpr}, ${dashUpdatedExpr})
       `);
+      await refreshAndSaveTenantPlanUsage(pool, tenantId);
     }
     return res.json({ ok: true, id });
   } catch (error) {
@@ -917,10 +924,13 @@ export const saveAgentStudioRecord = async (req, res) => {
         WHERE id = @id
       `);
     } else {
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'agent');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
       await reqAgent.query(`
         INSERT INTO dbo.saved_studio_agents (id, tenant_id, owner_user_id, visibility, name, payload, created_at, updated_at)
         VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, ${aCreatedExpr}, ${aUpdatedExpr})
       `);
+      await refreshAndSaveTenantPlanUsage(pool, tenantId);
     }
     return res.json({ ok: true, id });
   } catch (error) {
@@ -1048,10 +1058,13 @@ export const saveBlueprintApiRecord = async (req, res) => {
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'api');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
       await bpReq.query(`
         INSERT INTO dbo.saved_blueprint_apis (id, tenant_id, owner_user_id, api_project_id, visibility, name, payload, saved_at, updated_at, created_at)
         VALUES (@id, @tenantId, @ownerUserId, @apiProjectId, @visibility, @name, @payload, @savedAt, ${bpUpdatedExpr}, ${bpCreatedExpr})
       `);
+      await refreshAndSaveTenantPlanUsage(pool, tenantId);
     }
     return res.json({ ok: true, id });
   } catch (error) {
@@ -1171,10 +1184,13 @@ export const saveExternalApiRecord = async (req, res) => {
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'api');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
       await exReq.query(`
         INSERT INTO dbo.saved_external_apis (id, tenant_id, owner_user_id, api_project_id, visibility, name, payload, saved_at, updated_at, created_at)
         VALUES (@id, @tenantId, @ownerUserId, @apiProjectId, @visibility, @name, @payload, @savedAt, ${exUpdatedExpr}, ${exCreatedExpr})
       `);
+      await refreshAndSaveTenantPlanUsage(pool, tenantId);
     }
     return res.json({ ok: true, id });
   } catch (error) {
@@ -1291,10 +1307,13 @@ export const saveApiProjectRecord = async (req, res) => {
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'api');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
       await apReq.query(`
         INSERT INTO dbo.saved_api_projects (id, tenant_id, owner_user_id, visibility, name, payload, updated_at, created_at)
         VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, ${apUpdatedExpr}, ${apCreatedExpr})
       `);
+      await refreshAndSaveTenantPlanUsage(pool, tenantId);
     }
     return res.json({ ok: true, id });
   } catch (error) {
@@ -1429,10 +1448,13 @@ export const saveAutomationProjectRecord = async (req, res) => {
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'automation');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
       await apReq.query(`
         INSERT INTO dbo.saved_automation_projects (id, tenant_id, owner_user_id, visibility, name, payload, updated_at, created_at)
         VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, ${apUpdatedExpr}, ${apCreatedExpr})
       `);
+      await refreshAndSaveTenantPlanUsage(pool, tenantId);
     }
     return res.json({ ok: true, id });
   } catch (error) {

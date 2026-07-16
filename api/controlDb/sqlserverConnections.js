@@ -8,6 +8,7 @@ import { buildConnectionResourceScope, resolveProjectGrantContext } from '../lib
 import { closeControlSqlServer, connectToControlSqlServer } from './sqlserver.js';
 import { getOrCreateUserAndTenantByEmail } from './sqlserverAuth.js';
 import { getPublicApiJwtSecret, signPublicApiJwt, verifyPublicApiJwt } from '../lib/publicApiJwt.js';
+import { guardNewResourceCreate, refreshAndSaveTenantPlanUsage } from '../lib/planLimits.js';
 
 const makeProfileKey = (tenantId, connector, host, port, database, username) =>
   crypto
@@ -277,6 +278,14 @@ export const saveConnectionProfile = async (req, res) => {
   try {
     pool = await connectToControlSqlServer();
     await ensureCoreTables(pool);
+    const existingProfile = await pool
+      .request()
+      .input('profileKey', sql.NVarChar, profileKey)
+      .query(`SELECT TOP 1 id FROM dbo.connection_profiles WHERE profile_key = @profileKey`);
+    if (!existingProfile.recordset?.length) {
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'datasource');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
+    }
     const profileId = await nextConnectionProfileId(pool);
     await pool
       .request()
@@ -307,6 +316,10 @@ export const saveConnectionProfile = async (req, res) => {
           INSERT (id, tenant_id, owner_user_id, visibility, connector_type, friendly_name, host, port, database_name, username, password_value, profile_key, created_at, updated_at)
           VALUES (@profileId, @tenantId, @ownerUserId, @visibility, @connectorType, @friendlyName, @host, @port, @databaseName, @username, @passwordValue, @profileKey, SYSDATETIME(), SYSDATETIME());
       `);
+
+    if (!existingProfile.recordset?.length) {
+      await refreshAndSaveTenantPlanUsage(pool, tenantId);
+    }
 
     await logActivity({
       tenantId,
@@ -542,6 +555,15 @@ export const updateConnectionProfile = async (req, res) => {
 };
 
 /** Allow `table` or `schema.table` for listing APIs (matches FK metadata REFERENCED_* names). */
+/** Case-insensitive row field (MySQL information_schema may return TABLE_NAME or table_name). */
+const pickMysqlRowFieldCi = (row, name) => {
+  if (!row || !name) return undefined;
+  if (Object.prototype.hasOwnProperty.call(row, name)) return row[name];
+  const lower = String(name).toLowerCase();
+  const hit = Object.keys(row).find((k) => k.toLowerCase() === lower);
+  return hit !== undefined ? row[hit] : undefined;
+};
+
 const parseMysqlTableRefForDataApi = (raw) => {
   const t = String(raw ?? '').trim();
   if (!t) return null;
@@ -614,7 +636,9 @@ export const getMySqlTableData = async (req, res) => {
     }
 
     const [existsRows] = await targetConnection.query(
-      `SELECT 1 FROM information_schema.tables WHERE table_schema = ? AND table_name = ? AND table_type = 'BASE TABLE' LIMIT 1`,
+      `SELECT 1 FROM information_schema.tables
+       WHERE LOWER(table_schema) = LOWER(?) AND LOWER(table_name) = LOWER(?) AND table_type = 'BASE TABLE'
+       LIMIT 1`,
       [schemaName, tableName]
     );
     if (!Array.isArray(existsRows) || existsRows.length === 0) {
@@ -622,19 +646,28 @@ export const getMySqlTableData = async (req, res) => {
     }
     const [columnRows] = await targetConnection.query(
       `SELECT column_name, data_type, column_type, column_key, extra, column_default, column_comment, is_nullable
-       FROM information_schema.columns WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position`,
+       FROM information_schema.columns
+       WHERE LOWER(table_schema) = LOWER(?) AND LOWER(table_name) = LOWER(?)
+       ORDER BY ordinal_position`,
       [schemaName, tableName]
     );
     const columns = (columnRows || []).map((c) => ({
-      name: c.column_name,
-      type: c.data_type,
-      columnType: c.column_type,
-      key: c.column_key || '',
-      extra: c.extra || '',
-      columnDefault: c.column_default == null ? '' : String(c.column_default),
-      comment: c.column_comment == null ? '' : String(c.column_comment).trim(),
-      nullable: String(c.is_nullable ?? c.IS_NULLABLE ?? 'YES').trim().toUpperCase() === 'YES',
-    }));
+      name: String(pickMysqlRowFieldCi(c, 'column_name') ?? ''),
+      type: String(pickMysqlRowFieldCi(c, 'data_type') ?? ''),
+      columnType: String(pickMysqlRowFieldCi(c, 'column_type') ?? ''),
+      key: String(pickMysqlRowFieldCi(c, 'column_key') ?? ''),
+      extra: String(pickMysqlRowFieldCi(c, 'extra') ?? ''),
+      columnDefault:
+        pickMysqlRowFieldCi(c, 'column_default') == null
+          ? ''
+          : String(pickMysqlRowFieldCi(c, 'column_default')),
+      comment:
+        pickMysqlRowFieldCi(c, 'column_comment') == null
+          ? ''
+          : String(pickMysqlRowFieldCi(c, 'column_comment')).trim(),
+      nullable:
+        String(pickMysqlRowFieldCi(c, 'is_nullable') ?? 'YES').trim().toUpperCase() === 'YES',
+    })).filter((c) => c.name);
     const { buildMysqlWhere, parseTableDataQueryOptions } = await import('../connections/tableDataQuery.js');
     const queryOpts = parseTableDataQueryOptions(req.query);
     const { whereSql, whereParams } = buildMysqlWhere(columns, queryOpts);
@@ -680,10 +713,53 @@ export const listMySqlConnectionTables = async (req, res) => {
     const row = rs.recordset?.[0];
     if (!row) return res.status(404).json({ ok: false, message: 'Connection not found.' });
     targetConnection = await openMysqlTargetConnection(row);
-    const [tableRows] = await targetConnection.query(
-      `SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE' ORDER BY table_name ASC`
-    );
-    const tables = (tableRows || []).map((item) => item.table_name).filter(Boolean);
+
+    const schemaName = String(row.database_name || '').trim();
+    let tableRows = [];
+    if (schemaName) {
+      const [bySchema] = await targetConnection.query(
+        `SELECT TABLE_NAME AS table_name
+         FROM information_schema.tables
+         WHERE LOWER(table_schema) = LOWER(?)
+           AND table_type = 'BASE TABLE'
+         ORDER BY TABLE_NAME ASC`,
+        [schemaName]
+      );
+      tableRows = Array.isArray(bySchema) ? bySchema : [];
+    }
+
+    // Fallback when DATABASE() / schema filter returns nothing (casing / no default DB).
+    if (tableRows.length === 0) {
+      const [byCurrentDb] = await targetConnection.query(
+        `SELECT TABLE_NAME AS table_name
+         FROM information_schema.tables
+         WHERE table_schema = DATABASE()
+           AND table_type = 'BASE TABLE'
+         ORDER BY TABLE_NAME ASC`
+      );
+      tableRows = Array.isArray(byCurrentDb) ? byCurrentDb : [];
+    }
+
+    if (tableRows.length === 0) {
+      const [showRows] = await targetConnection.query(
+        `SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'`
+      );
+      const showList = Array.isArray(showRows) ? showRows : [];
+      const tablesFromShow = showList
+        .map((item) => {
+          const keys = Object.keys(item || {});
+          const nameKey = keys.find((k) => /^Tables_in_/i.test(k)) || keys[0];
+          return nameKey ? item[nameKey] : null;
+        })
+        .filter(Boolean)
+        .map(String);
+      return res.json({ ok: true, tables: tablesFromShow });
+    }
+
+    const tables = tableRows
+      .map((item) => pickMysqlRowFieldCi(item, 'table_name'))
+      .filter(Boolean)
+      .map(String);
     return res.json({ ok: true, tables });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to load tables.';
