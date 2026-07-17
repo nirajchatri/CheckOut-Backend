@@ -4,7 +4,7 @@ import crypto from 'crypto';
 import { CONNECTOR_DEFAULT_PORTS, normalizeConnectorType } from '../connections/connectorTypes.js';
 import { hostFallbacks, normalizeHost, sqlServerHostForStorage } from '../connections/hostUtils.js';
 import { logActivity } from '../lib/activityLog.js';
-import { buildConnectionResourceScope, resolveProjectGrantContext } from '../lib/projectGrantAccess.js';
+import { buildConnectionResourceScope, resolveProjectGrantContext, resolveResourceAccessLevel } from '../lib/projectGrantAccess.js';
 import { closeControlSqlServer, connectToControlSqlServer } from './sqlserver.js';
 import { getOrCreateUserAndTenantByEmail } from './sqlserverAuth.js';
 import { getPublicApiJwtSecret, signPublicApiJwt, verifyPublicApiJwt } from '../lib/publicApiJwt.js';
@@ -396,7 +396,7 @@ export const listConnectionProfiles = async (req, res) => {
     const grantCtx = await resolveProjectGrantContext(pool, tenantId, ownerUserId);
 
     let sqlText = `
-        SELECT id, friendly_name, host, port, database_name, username, connector_type, created_at, updated_at
+        SELECT id, owner_user_id, friendly_name, host, port, database_name, username, connector_type, created_at, updated_at
         FROM dbo.connection_profiles
         WHERE connector_type IN (`;
     const rq = pool.request();
@@ -410,11 +410,14 @@ export const listConnectionProfiles = async (req, res) => {
     const connections = (rs.recordset || []).map((row) => {
       const canonical = normalizeConnectorType(row.connector_type) || connectorFilter;
       const rowForPreview = { ...row, connector_type: canonical };
+      const ownerUserId = row.owner_user_id != null ? Number(row.owner_user_id) : null;
+      const id = String(row.id);
       return {
         ...row,
         connector_type: canonical,
         is_default: canonical === 'sqlserver' && isDefaultControlProfileRow(rowForPreview),
         connection_string: buildPreviewConnectionUri(rowForPreview),
+        accessLevel: resolveResourceAccessLevel(grantCtx, 'datasource', id, ownerUserId) || 'view',
       };
     });
     return res.json({ ok: true, connections });
@@ -445,7 +448,7 @@ export const listAllWorkspaceConnectionProfiles = async (req, res) => {
     const rq = pool.request();
     const scopeWhere = buildConnectionResourceScope(grantCtx, rq, tenantId);
     const sqlText = `
-      SELECT id, friendly_name, host, port, database_name, username, connector_type, created_at, updated_at
+      SELECT id, owner_user_id, friendly_name, host, port, database_name, username, connector_type, created_at, updated_at
       FROM dbo.connection_profiles
       WHERE ${scopeWhere}
       ORDER BY connector_type ASC, id DESC`;
@@ -455,6 +458,8 @@ export const listAllWorkspaceConnectionProfiles = async (req, res) => {
       const canonical = normalizeConnectorType(row.connector_type) || normalizeConnectorType(String(row.connector_type || '').replace(/-/g, ''));
       const connectorOut = canonical || String(row.connector_type || 'mysql').toLowerCase().trim() || 'mysql';
       const rowForPreview = { ...row, connector_type: connectorOut };
+      const ownerUserId = row.owner_user_id != null ? Number(row.owner_user_id) : null;
+      const id = String(row.id);
       return {
         id: row.id,
         friendly_name: row.friendly_name,
@@ -467,6 +472,7 @@ export const listAllWorkspaceConnectionProfiles = async (req, res) => {
         updated_at: row.updated_at,
         is_default: connectorOut === 'sqlserver' && isDefaultControlProfileRow(rowForPreview),
         connection_string: buildPreviewConnectionUri(rowForPreview),
+        accessLevel: resolveResourceAccessLevel(grantCtx, 'datasource', id, ownerUserId) || 'view',
       };
     });
 

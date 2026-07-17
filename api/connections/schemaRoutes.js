@@ -971,10 +971,8 @@ export const saveMasterDetailBundle = async (req, res) => {
     detailBundles = [{ detailTable: legacyDetailTable, detailFkColumn: legacyDetailFk, detailRows: legacyRows }];
   }
 
-  if (detailBundles.length === 0) {
-    return res.status(400).json({ ok: false, message: 'No detail tables / rows to save.' });
-  }
-
+  // Master-only forms (no detail tables configured) are allowed — insert header row only.
+  // When detailBundles is non-empty, each bundle must have a valid FK column name.
   for (const b of detailBundles) {
     if (!safeSqlIdent(b.detailFkColumn)) {
       return res.status(400).json({ ok: false, message: 'Invalid detail FK column.' });
@@ -1193,7 +1191,10 @@ export const saveMasterDetailBundle = async (req, res) => {
           ok: true,
           masterId,
           masterPkColumn: actualMasterPk,
-          message: `Saved master (${actualMasterPk}=${masterId}) and detail rows.`,
+          message:
+            detailBundles.length === 0
+              ? `Saved master row (${actualMasterPk}=${masterId}).`
+              : `Saved master (${actualMasterPk}=${masterId}) and detail rows.`,
         });
       } catch (err) {
         await transaction.rollback().catch(() => {});
@@ -1374,7 +1375,10 @@ export const saveMasterDetailBundle = async (req, res) => {
         ok: true,
         masterId,
         masterPkColumn: actualMasterPk,
-        message: `Saved master (${actualMasterPk}=${masterId}) and detail rows.`,
+        message:
+          detailBundles.length === 0
+            ? `Saved master row (${actualMasterPk}=${masterId}).`
+            : `Saved master (${actualMasterPk}=${masterId}) and detail rows.`,
       });
     } catch (err) {
       await db.rollback().catch(() => {});

@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import sql from 'mssql';
 import {
   buildVisibilityResourceScope,
+  canEditProject,
   resolveProjectGrantContext,
+  resolveResourceAccessLevel,
 } from '../lib/projectGrantAccess.js';
 import { closeControlSqlServer, connectToControlSqlServer } from './sqlserver.js';
 import { getSqlServerTableDataForProfile } from '../connections/sqlServerSchema.js';
@@ -295,6 +297,15 @@ const getColumnDataType = async (pool, tableName, columnName) => {
   return String(rs.recordset?.[0]?.DATA_TYPE || '').toLowerCase();
 };
 
+
+const forbidUnlessCanEdit = (grantCtx, projectType, projectId, ownerUserId) => {
+  if (canEditProject(grantCtx, projectType, projectId, ownerUserId)) return null;
+  return {
+    status: 403,
+    body: { ok: false, message: 'View-only access. You cannot edit or delete this project.' },
+  };
+};
+
 export const listSavedApps = async (req, res) => {
   let pool;
   try {
@@ -318,14 +329,19 @@ export const listSavedApps = async (req, res) => {
         WHERE ${scope}
         ORDER BY updated_at DESC
       `);
-    const apps = (result.recordset || []).map((row) => ({
-      id: String(row.id),
-      name: String(row.name || ''),
-      ownerUserId: row.owner_user_id != null ? Number(row.owner_user_id) : null,
-      visibility: String(row.visibility || 'private'),
-      updatedAt: Number(row.updated_at || Date.now()),
-      payload: parsePayload(row.payload),
-    }));
+    const apps = (result.recordset || []).map((row) => {
+      const id = String(row.id);
+      const ownerUserId = row.owner_user_id != null ? Number(row.owner_user_id) : null;
+      return {
+        id,
+        name: String(row.name || ''),
+        ownerUserId,
+        visibility: String(row.visibility || 'private'),
+        updatedAt: Number(row.updated_at || Date.now()),
+        accessLevel: resolveResourceAccessLevel(grantCtx, 'application', id, ownerUserId) || 'view',
+        payload: parsePayload(row.payload),
+      };
+    });
     return res.json({ ok: true, apps });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to list saved apps.';
@@ -374,12 +390,27 @@ export const saveAppRecord = async (req, res) => {
       .input('updatedAt', sql.BigInt, updatedAt);
     const appCreatedExpr = appCreatedBigInt ? '@updatedAt' : 'SYSDATETIME()';
     const appUpdatedExpr = appUpdatedBigInt ? '@updatedAt' : 'SYSDATETIME()';
-    const appExists = await pool.request().input('id', sql.NVarChar, id).query(`SELECT TOP 1 id FROM dbo.saved_apps WHERE id = @id`);
+    const appExists = await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .query(`SELECT TOP 1 id, owner_user_id, tenant_id FROM dbo.saved_apps WHERE id = @id`);
     if (appExists.recordset?.length) {
+      const existing = appExists.recordset[0];
+      if (Number(existing.tenant_id) !== Number(tenantId)) {
+        return res.status(403).json({ ok: false, message: 'Application belongs to another workspace.' });
+      }
+      const grantCtx = await resolveProjectGrantContext(pool, tenantId, userId);
+      const denied = forbidUnlessCanEdit(
+        grantCtx,
+        'application',
+        id,
+        existing.owner_user_id != null ? Number(existing.owner_user_id) : null
+      );
+      if (denied) return res.status(denied.status).json(denied.body);
       await appReq.query(`
         UPDATE dbo.saved_apps
         SET name = @name, visibility = @visibility, payload = @payload, updated_at = ${appUpdatedExpr}
-        WHERE id = @id
+        WHERE id = @id AND tenant_id = @tenantId
       `);
     } else {
       const blocked = await guardNewResourceCreate(pool, tenantId, 'application');
@@ -699,12 +730,26 @@ export const deleteAppRecord = async (req, res) => {
     }
     pool = await connectToControlSqlServer();
     await ensureSavedWorkspaceTables(pool);
+    const existingRs = await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .input('tenantId', sql.Int, Number(tenantId))
+      .query(`SELECT TOP 1 id, owner_user_id FROM dbo.saved_apps WHERE id = @id AND tenant_id = @tenantId`);
+    const existing = existingRs.recordset?.[0];
+    if (!existing) return res.status(404).json({ ok: false, message: 'Application not found.' });
+    const grantCtx = await resolveProjectGrantContext(pool, tenantId, userId);
+    const denied = forbidUnlessCanEdit(
+      grantCtx,
+      'application',
+      id,
+      existing.owner_user_id != null ? Number(existing.owner_user_id) : null
+    );
+    if (denied) return res.status(denied.status).json(denied.body);
     await pool
       .request()
       .input('id', sql.NVarChar, id)
       .input('tenantId', sql.Int, Number(tenantId))
-      .input('userId', sql.Int, Number(userId))
-      .query(`DELETE FROM dbo.saved_apps WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @userId`);
+      .query(`DELETE FROM dbo.saved_apps WHERE id = @id AND tenant_id = @tenantId`);
     return res.json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to delete app.';
@@ -737,14 +782,19 @@ export const listSavedDashboards = async (req, res) => {
         WHERE ${scope}
         ORDER BY updated_at DESC
       `);
-    const dashboards = (result.recordset || []).map((row) => ({
-      id: String(row.id),
-      name: String(row.name || ''),
-      ownerUserId: row.owner_user_id != null ? Number(row.owner_user_id) : null,
-      visibility: String(row.visibility || 'private'),
-      updatedAt: Number(row.updated_at || Date.now()),
-      payload: parsePayload(row.payload),
-    }));
+    const dashboards = (result.recordset || []).map((row) => {
+      const id = String(row.id);
+      const ownerUserId = row.owner_user_id != null ? Number(row.owner_user_id) : null;
+      return {
+        id,
+        name: String(row.name || ''),
+        ownerUserId,
+        visibility: String(row.visibility || 'private'),
+        updatedAt: Number(row.updated_at || Date.now()),
+        accessLevel: resolveResourceAccessLevel(grantCtx, 'dashboard', id, ownerUserId) || 'view',
+        payload: parsePayload(row.payload),
+      };
+    });
     return res.json({ ok: true, dashboards });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to list dashboards.';
@@ -788,12 +838,27 @@ export const saveDashboardRecord = async (req, res) => {
       .input('updatedAt', sql.BigInt, updatedAt);
     const dashCreatedExpr = dashCreatedBigInt ? '@updatedAt' : 'SYSDATETIME()';
     const dashUpdatedExpr = dashUpdatedBigInt ? '@updatedAt' : 'SYSDATETIME()';
-    const dashExists = await pool.request().input('id', sql.NVarChar, id).query(`SELECT TOP 1 id FROM dbo.saved_dashboards WHERE id = @id`);
+    const dashExists = await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .query(`SELECT TOP 1 id, owner_user_id, tenant_id FROM dbo.saved_dashboards WHERE id = @id`);
     if (dashExists.recordset?.length) {
+      const existing = dashExists.recordset[0];
+      if (Number(existing.tenant_id) !== Number(tenantId)) {
+        return res.status(403).json({ ok: false, message: 'Dashboard belongs to another workspace.' });
+      }
+      const grantCtx = await resolveProjectGrantContext(pool, tenantId, userId);
+      const denied = forbidUnlessCanEdit(
+        grantCtx,
+        'dashboard',
+        id,
+        existing.owner_user_id != null ? Number(existing.owner_user_id) : null
+      );
+      if (denied) return res.status(denied.status).json(denied.body);
       await dashReq.query(`
         UPDATE dbo.saved_dashboards
         SET name = @name, visibility = @visibility, payload = @payload, updated_at = ${dashUpdatedExpr}
-        WHERE id = @id
+        WHERE id = @id AND tenant_id = @tenantId
       `);
     } else {
       const blocked = await guardNewResourceCreate(pool, tenantId, 'dashboard');
@@ -826,12 +891,26 @@ export const deleteDashboardRecord = async (req, res) => {
     }
     pool = await connectToControlSqlServer();
     await ensureSavedWorkspaceTables(pool);
+    const existingRs = await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .input('tenantId', sql.Int, Number(tenantId))
+      .query(`SELECT TOP 1 id, owner_user_id FROM dbo.saved_dashboards WHERE id = @id AND tenant_id = @tenantId`);
+    const existing = existingRs.recordset?.[0];
+    if (!existing) return res.status(404).json({ ok: false, message: 'Dashboard not found.' });
+    const grantCtx = await resolveProjectGrantContext(pool, tenantId, userId);
+    const denied = forbidUnlessCanEdit(
+      grantCtx,
+      'dashboard',
+      id,
+      existing.owner_user_id != null ? Number(existing.owner_user_id) : null
+    );
+    if (denied) return res.status(denied.status).json(denied.body);
     await pool
       .request()
       .input('id', sql.NVarChar, id)
       .input('tenantId', sql.Int, Number(tenantId))
-      .input('userId', sql.Int, Number(userId))
-      .query(`DELETE FROM dbo.saved_dashboards WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @userId`);
+      .query(`DELETE FROM dbo.saved_dashboards WHERE id = @id AND tenant_id = @tenantId`);
     return res.json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to delete dashboard.';
@@ -865,14 +944,19 @@ export const listSavedAgents = async (req, res) => {
         WHERE ${scope}
         ORDER BY updated_at DESC
       `);
-    const agents = (result.recordset || []).map((row) => ({
-      id: String(row.id),
-      name: String(row.name || ''),
-      ownerUserId: row.owner_user_id != null ? Number(row.owner_user_id) : null,
-      visibility: String(row.visibility || 'private'),
-      updatedAt: Number(row.updated_at || Date.now()),
-      payload: parsePayload(row.payload),
-    }));
+    const agents = (result.recordset || []).map((row) => {
+      const id = String(row.id);
+      const ownerUserId = row.owner_user_id != null ? Number(row.owner_user_id) : null;
+      return {
+        id,
+        name: String(row.name || ''),
+        ownerUserId,
+        visibility: String(row.visibility || 'private'),
+        updatedAt: Number(row.updated_at || Date.now()),
+        accessLevel: resolveResourceAccessLevel(grantCtx, 'agent', id, ownerUserId) || 'view',
+        payload: parsePayload(row.payload),
+      };
+    });
     return res.json({ ok: true, agents });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to list saved agents.';
@@ -916,12 +1000,27 @@ export const saveAgentStudioRecord = async (req, res) => {
       .input('updatedAt', sql.BigInt, updatedAt);
     const aCreatedExpr = aCreatedBigInt ? '@updatedAt' : 'SYSDATETIME()';
     const aUpdatedExpr = aUpdatedBigInt ? '@updatedAt' : 'SYSDATETIME()';
-    const aExists = await pool.request().input('id', sql.NVarChar, id).query(`SELECT TOP 1 id FROM dbo.saved_studio_agents WHERE id = @id`);
+    const aExists = await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .query(`SELECT TOP 1 id, owner_user_id, tenant_id FROM dbo.saved_studio_agents WHERE id = @id`);
     if (aExists.recordset?.length) {
+      const existing = aExists.recordset[0];
+      if (Number(existing.tenant_id) !== Number(tenantId)) {
+        return res.status(403).json({ ok: false, message: 'Agent belongs to another workspace.' });
+      }
+      const grantCtx = await resolveProjectGrantContext(pool, tenantId, userId);
+      const denied = forbidUnlessCanEdit(
+        grantCtx,
+        'agent',
+        id,
+        existing.owner_user_id != null ? Number(existing.owner_user_id) : null
+      );
+      if (denied) return res.status(denied.status).json(denied.body);
       await reqAgent.query(`
         UPDATE dbo.saved_studio_agents
         SET name = @name, visibility = @visibility, payload = @payload, updated_at = ${aUpdatedExpr}
-        WHERE id = @id
+        WHERE id = @id AND tenant_id = @tenantId
       `);
     } else {
       const blocked = await guardNewResourceCreate(pool, tenantId, 'agent');
@@ -954,14 +1053,26 @@ export const deleteAgentStudioRecord = async (req, res) => {
     }
     pool = await connectToControlSqlServer();
     await ensureSavedWorkspaceTables(pool);
+    const existingRs = await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .input('tenantId', sql.Int, Number(tenantId))
+      .query(`SELECT TOP 1 id, owner_user_id FROM dbo.saved_studio_agents WHERE id = @id AND tenant_id = @tenantId`);
+    const existing = existingRs.recordset?.[0];
+    if (!existing) return res.status(404).json({ ok: false, message: 'Agent not found.' });
+    const grantCtx = await resolveProjectGrantContext(pool, tenantId, userId);
+    const denied = forbidUnlessCanEdit(
+      grantCtx,
+      'agent',
+      id,
+      existing.owner_user_id != null ? Number(existing.owner_user_id) : null
+    );
+    if (denied) return res.status(denied.status).json(denied.body);
     await pool
       .request()
       .input('id', sql.NVarChar, id)
       .input('tenantId', sql.Int, Number(tenantId))
-      .input('userId', sql.Int, Number(userId))
-      .query(
-        `DELETE FROM dbo.saved_studio_agents WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @userId`
-      );
+      .query(`DELETE FROM dbo.saved_studio_agents WHERE id = @id AND tenant_id = @tenantId`);
     return res.json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to delete agent.';
@@ -985,7 +1096,10 @@ export const listSavedBlueprintApis = async (req, res) => {
     await ensureSavedWorkspaceTables(pool);
     const grantCtx = await resolveProjectGrantContext(pool, tenantId, userId);
     const rq = pool.request().input('tenantId', sql.Int, Number(tenantId)).input('userId', sql.Int, Number(userId));
-    const scope = buildVisibilityResourceScope(grantCtx, 'api', rq, { idKind: 'blueprint' });
+    const scope = buildVisibilityResourceScope(grantCtx, 'api', rq, {
+      idKind: 'blueprint',
+      membershipColumn: 'api_project_id',
+    });
     const projectId = String(req.query?.projectId || '').trim();
     if (projectId) rq.input('projectId', sql.NVarChar, projectId);
     const projectFilter = projectId ? ' AND api_project_id = @projectId' : '';
@@ -1116,7 +1230,10 @@ export const listSavedExternalApis = async (req, res) => {
     await ensureSavedWorkspaceTables(pool);
     const grantCtx = await resolveProjectGrantContext(pool, tenantId, userId);
     const rq = pool.request().input('tenantId', sql.Int, Number(tenantId)).input('userId', sql.Int, Number(userId));
-    const scope = buildVisibilityResourceScope(grantCtx, 'api', rq, { idKind: 'external' });
+    const scope = buildVisibilityResourceScope(grantCtx, 'api', rq, {
+      idKind: 'external',
+      membershipColumn: 'api_project_id',
+    });
     const projectId = String(req.query?.projectId || '').trim();
     if (projectId) rq.input('projectId', sql.NVarChar, projectId);
     const projectFilter = projectId ? ' AND api_project_id = @projectId' : '';
@@ -1245,12 +1362,22 @@ export const listSavedApiProjects = async (req, res) => {
     const rq = pool.request().input('tenantId', sql.Int, Number(tenantId)).input('userId', sql.Int, Number(userId));
     const scope = buildVisibilityResourceScope(grantCtx, 'api', rq);
     const result = await rq.query(`
-        SELECT payload
+        SELECT id, owner_user_id, payload
         FROM dbo.saved_api_projects
         WHERE ${scope}
         ORDER BY updated_at DESC
       `);
-    const projects = (result.recordset || []).map((row) => parsePayload(row.payload));
+    const projects = (result.recordset || []).map((row) => {
+      const id = String(row.id);
+      const ownerUserId = row.owner_user_id != null ? Number(row.owner_user_id) : null;
+      const payload = parsePayload(row.payload);
+      return {
+        ...payload,
+        id: payload.id || id,
+        name: payload.name || 'API project',
+        accessLevel: resolveResourceAccessLevel(grantCtx, 'api', id, ownerUserId) || 'view',
+      };
+    });
     return res.json({ ok: true, projects });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to list API projects.';
@@ -1386,12 +1513,22 @@ export const listSavedAutomationProjects = async (req, res) => {
     const rq = pool.request().input('tenantId', sql.Int, Number(tenantId)).input('userId', sql.Int, Number(userId));
     const scope = buildVisibilityResourceScope(grantCtx, 'automation', rq);
     const result = await rq.query(`
-        SELECT payload
+        SELECT id, owner_user_id, payload, updated_at
         FROM dbo.saved_automation_projects
         WHERE ${scope}
         ORDER BY updated_at DESC
       `);
-    const projects = (result.recordset || []).map((row) => parsePayload(row.payload));
+    const projects = (result.recordset || []).map((row) => {
+      const id = String(row.id);
+      const ownerUserId = row.owner_user_id != null ? Number(row.owner_user_id) : null;
+      const payload = parsePayload(row.payload);
+      return {
+        ...payload,
+        id: payload.id || id,
+        name: payload.name || 'Automation',
+        accessLevel: resolveResourceAccessLevel(grantCtx, 'automation', id, ownerUserId) || 'view',
+      };
+    });
     return res.json({ ok: true, projects });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to list automation projects.';

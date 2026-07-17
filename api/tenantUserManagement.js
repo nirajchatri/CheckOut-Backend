@@ -571,7 +571,7 @@ export const listTenantProjects = async (req, res) => {
       const qtid = Number(req.query?.tenantId);
       if (Number.isFinite(qtid) && qtid > 0) tid = qtid;
     }
-    const [apps, agents, dashboards, automations, apiProjects, datasources, blueprintApis, externalApis] = await Promise.all([
+    const [apps, agents, dashboards, automations, apiProjects, datasources] = await Promise.all([
       pool.request().input('tid', sql.Int, tid).query(`
         SELECT id, name, owner_user_id, updated_at FROM dbo.saved_apps WHERE tenant_id = @tid ORDER BY name
       `),
@@ -594,12 +594,6 @@ export const listTenantProjects = async (req, res) => {
         WHERE tenant_id = @tid
         ORDER BY friendly_name
       `),
-      pool.request().input('tid', sql.Int, tid).query(`
-        SELECT id, name, owner_user_id, updated_at FROM dbo.saved_blueprint_apis WHERE tenant_id = @tid ORDER BY name
-      `),
-      pool.request().input('tid', sql.Int, tid).query(`
-        SELECT id, name, owner_user_id, updated_at FROM dbo.saved_external_apis WHERE tenant_id = @tid ORDER BY name
-      `),
     ]);
     const mapRow = (row, projectType, idPrefix = '') => ({
       id: `${idPrefix}${String(row.id)}`,
@@ -609,10 +603,6 @@ export const listTenantProjects = async (req, res) => {
       updatedAt: Number(row.updated_at) || 0,
       subtitle: row.connector_type ? String(row.connector_type) : undefined,
     });
-    const apis = [
-      ...(blueprintApis.recordset || []).map((r) => mapRow(r, 'api', 'bp:')),
-      ...(externalApis.recordset || []).map((r) => mapRow(r, 'api', 'ext:')),
-    ].sort((a, b) => a.name.localeCompare(b.name));
     return res.json({
       ok: true,
       projects: {
@@ -620,9 +610,9 @@ export const listTenantProjects = async (req, res) => {
         agents: (agents.recordset || []).map((r) => mapRow(r, 'agent')),
         dashboards: (dashboards.recordset || []).map((r) => mapRow(r, 'dashboard')),
         automations: (automations.recordset || []).map((r) => mapRow(r, 'automation')),
-        apiProjects: (apiProjects.recordset || []).map((r) => mapRow(r, 'apiProject')),
         datasources: (datasources.recordset || []).map((r) => mapRow(r, 'datasource')),
-        apis,
+        /** API Studio projects (not individual blueprint/external APIs). */
+        apis: (apiProjects.recordset || []).map((r) => mapRow(r, 'api')),
       },
     });
   } catch (error) {
