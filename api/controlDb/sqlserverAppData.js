@@ -184,11 +184,25 @@ export const ensureSavedWorkspaceTables = async (pool) => {
         owner_user_id INT NOT NULL,
         visibility NVARCHAR(20) NOT NULL DEFAULT 'private',
         name NVARCHAR(512) NOT NULL,
+        auth_code NVARCHAR(512) NULL,
+        authorization_expiry_date BIGINT NULL,
         payload NVARCHAR(MAX) NOT NULL,
         updated_at BIGINT NOT NULL,
         created_at BIGINT NOT NULL DEFAULT DATEDIFF_BIG(MILLISECOND, '1970-01-01', SYSUTCDATETIME())
       );
       CREATE INDEX idx_saved_api_projects_tenant_owner ON dbo.saved_api_projects (tenant_id, owner_user_id, updated_at DESC);
+    END
+  `);
+  await pool.request().query(`
+    IF COL_LENGTH('dbo.saved_api_projects', 'auth_code') IS NULL
+    BEGIN
+      ALTER TABLE dbo.saved_api_projects ADD auth_code NVARCHAR(512) NULL;
+    END
+  `);
+  await pool.request().query(`
+    IF COL_LENGTH('dbo.saved_api_projects', 'authorization_expiry_date') IS NULL
+    BEGIN
+      ALTER TABLE dbo.saved_api_projects ADD authorization_expiry_date BIGINT NULL;
     END
   `);
   await pool.request().query(`
@@ -1362,7 +1376,7 @@ export const listSavedApiProjects = async (req, res) => {
     const rq = pool.request().input('tenantId', sql.Int, Number(tenantId)).input('userId', sql.Int, Number(userId));
     const scope = buildVisibilityResourceScope(grantCtx, 'api', rq);
     const result = await rq.query(`
-        SELECT id, owner_user_id, payload
+        SELECT id, owner_user_id, payload, auth_code, authorization_expiry_date
         FROM dbo.saved_api_projects
         WHERE ${scope}
         ORDER BY updated_at DESC
@@ -1371,10 +1385,25 @@ export const listSavedApiProjects = async (req, res) => {
       const id = String(row.id);
       const ownerUserId = row.owner_user_id != null ? Number(row.owner_user_id) : null;
       const payload = parsePayload(row.payload);
+      const authFromColumn = row.auth_code != null ? String(row.auth_code).trim() : '';
+      const expiryFromColumn =
+        row.authorization_expiry_date != null ? Number(row.authorization_expiry_date) : null;
+      const authorizationCode =
+        authFromColumn ||
+        (typeof payload.authorizationCode === 'string' ? payload.authorizationCode.trim() : '') ||
+        undefined;
+      const authorizationExpiryDate =
+        expiryFromColumn != null && Number.isFinite(expiryFromColumn)
+          ? expiryFromColumn
+          : payload.authorizationExpiryDate != null && Number.isFinite(Number(payload.authorizationExpiryDate))
+            ? Number(payload.authorizationExpiryDate)
+            : undefined;
       return {
         ...payload,
         id: payload.id || id,
         name: payload.name || 'API project',
+        ...(authorizationCode ? { authorizationCode } : {}),
+        ...(authorizationExpiryDate != null ? { authorizationExpiryDate } : {}),
         accessLevel: resolveResourceAccessLevel(grantCtx, 'api', id, ownerUserId) || 'view',
       };
     });
@@ -1405,6 +1434,11 @@ export const saveApiProjectRecord = async (req, res) => {
     }
     const updatedAt = Number(project.updatedAt) || Date.now();
     const visibility = project.visibility === 'tenant_shared' ? 'tenant_shared' : 'private';
+    const authCodeRaw = project?.authorizationCode ?? project?.authCode ?? '';
+    const authCode = String(authCodeRaw || '').trim() || null;
+    const authExpiryRaw = project?.authorizationExpiryDate ?? project?.authorization_expiry_date ?? null;
+    const authExpiry =
+      authExpiryRaw != null && Number.isFinite(Number(authExpiryRaw)) ? Number(authExpiryRaw) : null;
     const payloadStr = JSON.stringify(project);
     pool = await connectToControlSqlServer();
     await ensureSavedWorkspaceTables(pool);
@@ -1419,6 +1453,8 @@ export const saveApiProjectRecord = async (req, res) => {
       .input('ownerUserId', sql.Int, Number(userId))
       .input('visibility', sql.NVarChar, visibility)
       .input('name', sql.NVarChar, name)
+      .input('authCode', sql.NVarChar, authCode)
+      .input('authExpiry', sql.BigInt, authExpiry)
       .input('payload', sql.NVarChar(sql.MAX), payloadStr)
       .input('updatedAt', sql.BigInt, updatedAt);
     const apCreatedExpr = apCreatedBigInt ? '@updatedAt' : 'SYSDATETIME()';
@@ -1430,15 +1466,15 @@ export const saveApiProjectRecord = async (req, res) => {
     if (apExists.recordset?.length) {
       await apReq.query(`
         UPDATE dbo.saved_api_projects
-        SET name = @name, visibility = @visibility, payload = @payload, updated_at = ${apUpdatedExpr}
+        SET name = @name, visibility = @visibility, auth_code = @authCode, authorization_expiry_date = @authExpiry, payload = @payload, updated_at = ${apUpdatedExpr}
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
       const blocked = await guardNewResourceCreate(pool, tenantId, 'api');
       if (blocked) return res.status(blocked.status).json(blocked.body);
       await apReq.query(`
-        INSERT INTO dbo.saved_api_projects (id, tenant_id, owner_user_id, visibility, name, payload, updated_at, created_at)
-        VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, ${apUpdatedExpr}, ${apCreatedExpr})
+        INSERT INTO dbo.saved_api_projects (id, tenant_id, owner_user_id, visibility, name, auth_code, authorization_expiry_date, payload, updated_at, created_at)
+        VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @authCode, @authExpiry, @payload, ${apUpdatedExpr}, ${apCreatedExpr})
       `);
       await refreshAndSaveTenantPlanUsage(pool, tenantId);
     }
