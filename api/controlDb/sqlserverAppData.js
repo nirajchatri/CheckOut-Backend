@@ -206,6 +206,51 @@ export const ensureSavedWorkspaceTables = async (pool) => {
     END
   `);
   await pool.request().query(`
+    IF OBJECT_ID(N'dbo.saved_api_groups', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.saved_api_groups (
+        id NVARCHAR(255) PRIMARY KEY,
+        tenant_id INT NOT NULL,
+        owner_user_id INT NOT NULL,
+        name NVARCHAR(512) NOT NULL,
+        payload NVARCHAR(MAX) NOT NULL,
+        updated_at BIGINT NOT NULL,
+        created_at BIGINT NOT NULL DEFAULT DATEDIFF_BIG(MILLISECOND, '1970-01-01', SYSUTCDATETIME())
+      );
+      CREATE INDEX idx_saved_api_groups_tenant_owner ON dbo.saved_api_groups (tenant_id, owner_user_id, updated_at DESC);
+    END
+  `);
+  await pool.request().query(`
+    IF COL_LENGTH('dbo.saved_blueprint_apis', 'api_group_id') IS NULL
+    BEGIN
+      ALTER TABLE dbo.saved_blueprint_apis ADD api_group_id NVARCHAR(255) NULL;
+    END
+  `);
+  await pool.request().query(`
+    IF NOT EXISTS (
+      SELECT 1 FROM sys.indexes
+      WHERE name = N'idx_saved_blueprint_apis_group' AND object_id = OBJECT_ID(N'dbo.saved_blueprint_apis')
+    )
+    BEGIN
+      CREATE INDEX idx_saved_blueprint_apis_group ON dbo.saved_blueprint_apis (api_group_id, updated_at DESC);
+    END
+  `);
+  await pool.request().query(`
+    IF COL_LENGTH('dbo.saved_external_apis', 'api_group_id') IS NULL
+    BEGIN
+      ALTER TABLE dbo.saved_external_apis ADD api_group_id NVARCHAR(255) NULL;
+    END
+  `);
+  await pool.request().query(`
+    IF NOT EXISTS (
+      SELECT 1 FROM sys.indexes
+      WHERE name = N'idx_saved_external_apis_group' AND object_id = OBJECT_ID(N'dbo.saved_external_apis')
+    )
+    BEGIN
+      CREATE INDEX idx_saved_external_apis_group ON dbo.saved_external_apis (api_group_id, updated_at DESC);
+    END
+  `);
+  await pool.request().query(`
     IF COL_LENGTH('dbo.saved_blueprint_apis', 'api_project_id') IS NULL
     BEGIN
       ALTER TABLE dbo.saved_blueprint_apis ADD api_project_id NVARCHAR(255) NULL;
@@ -1117,10 +1162,13 @@ export const listSavedBlueprintApis = async (req, res) => {
     const projectId = String(req.query?.projectId || '').trim();
     if (projectId) rq.input('projectId', sql.NVarChar, projectId);
     const projectFilter = projectId ? ' AND api_project_id = @projectId' : '';
+    const groupId = String(req.query?.groupId || '').trim();
+    if (groupId) rq.input('groupId', sql.NVarChar, groupId);
+    const groupFilter = groupId ? ' AND api_group_id = @groupId' : '';
     const result = await rq.query(`
         SELECT payload
         FROM dbo.saved_blueprint_apis
-        WHERE ${scope}${projectFilter}
+        WHERE ${scope}${projectFilter}${groupFilter}
         ORDER BY updated_at DESC
       `);
     const apis = (result.recordset || []).map((row) => parsePayload(row.payload));
@@ -1152,6 +1200,7 @@ export const saveBlueprintApiRecord = async (req, res) => {
     const savedAt = Number(api.savedAt) || Date.now();
     const updatedAt = savedAt;
     const apiProjectId = String(api?.apiProjectId || body?.apiProjectId || '').trim() || null;
+    const apiGroupId = String(api?.apiGroupId || body?.apiGroupId || '').trim() || null;
     const visibility =
       api.visibility === 'tenant_shared'
         ? 'tenant_shared'
@@ -1171,6 +1220,7 @@ export const saveBlueprintApiRecord = async (req, res) => {
       .input('tenantId', sql.Int, Number(tenantId))
       .input('ownerUserId', sql.Int, Number(userId))
       .input('apiProjectId', sql.NVarChar, apiProjectId)
+      .input('apiGroupId', sql.NVarChar, apiGroupId)
       .input('visibility', sql.NVarChar, visibility)
       .input('name', sql.NVarChar, name)
       .input('payload', sql.NVarChar(sql.MAX), payloadStr)
@@ -1182,15 +1232,15 @@ export const saveBlueprintApiRecord = async (req, res) => {
     if (bpExists.recordset?.length) {
       await bpReq.query(`
         UPDATE dbo.saved_blueprint_apis
-        SET name = @name, api_project_id = @apiProjectId, visibility = @visibility, payload = @payload, saved_at = @savedAt, updated_at = ${bpUpdatedExpr}
+        SET name = @name, api_project_id = @apiProjectId, api_group_id = @apiGroupId, visibility = @visibility, payload = @payload, saved_at = @savedAt, updated_at = ${bpUpdatedExpr}
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
       const blocked = await guardNewResourceCreate(pool, tenantId, 'api');
       if (blocked) return res.status(blocked.status).json(blocked.body);
       await bpReq.query(`
-        INSERT INTO dbo.saved_blueprint_apis (id, tenant_id, owner_user_id, api_project_id, visibility, name, payload, saved_at, updated_at, created_at)
-        VALUES (@id, @tenantId, @ownerUserId, @apiProjectId, @visibility, @name, @payload, @savedAt, ${bpUpdatedExpr}, ${bpCreatedExpr})
+        INSERT INTO dbo.saved_blueprint_apis (id, tenant_id, owner_user_id, api_project_id, api_group_id, visibility, name, payload, saved_at, updated_at, created_at)
+        VALUES (@id, @tenantId, @ownerUserId, @apiProjectId, @apiGroupId, @visibility, @name, @payload, @savedAt, ${bpUpdatedExpr}, ${bpCreatedExpr})
       `);
       await refreshAndSaveTenantPlanUsage(pool, tenantId);
     }
@@ -1251,10 +1301,13 @@ export const listSavedExternalApis = async (req, res) => {
     const projectId = String(req.query?.projectId || '').trim();
     if (projectId) rq.input('projectId', sql.NVarChar, projectId);
     const projectFilter = projectId ? ' AND api_project_id = @projectId' : '';
+    const groupId = String(req.query?.groupId || '').trim();
+    if (groupId) rq.input('groupId', sql.NVarChar, groupId);
+    const groupFilter = groupId ? ' AND api_group_id = @groupId' : '';
     const result = await rq.query(`
         SELECT payload
         FROM dbo.saved_external_apis
-        WHERE ${scope}${projectFilter}
+        WHERE ${scope}${projectFilter}${groupFilter}
         ORDER BY updated_at DESC
       `);
     const externalApis = (result.recordset || []).map((row) => parsePayload(row.payload));
@@ -1286,6 +1339,7 @@ export const saveExternalApiRecord = async (req, res) => {
     const savedAt = Number(ext.savedAt) || Date.now();
     const updatedAt = savedAt;
     const apiProjectId = String(ext?.apiProjectId || body?.apiProjectId || '').trim() || null;
+    const apiGroupId = String(ext?.apiGroupId || body?.apiGroupId || '').trim() || null;
     const visibility = ext.visibility === 'tenant_shared' ? 'tenant_shared' : 'private';
     pool = await connectToControlSqlServer();
     await ensureSavedWorkspaceTables(pool);
@@ -1300,6 +1354,7 @@ export const saveExternalApiRecord = async (req, res) => {
       .input('tenantId', sql.Int, Number(tenantId))
       .input('ownerUserId', sql.Int, Number(userId))
       .input('apiProjectId', sql.NVarChar, apiProjectId)
+      .input('apiGroupId', sql.NVarChar, apiGroupId)
       .input('visibility', sql.NVarChar, visibility)
       .input('name', sql.NVarChar, name)
       .input('payload', sql.NVarChar(sql.MAX), payloadStr)
@@ -1311,15 +1366,15 @@ export const saveExternalApiRecord = async (req, res) => {
     if (exExists.recordset?.length) {
       await exReq.query(`
         UPDATE dbo.saved_external_apis
-        SET name = @name, api_project_id = @apiProjectId, visibility = @visibility, payload = @payload, saved_at = @savedAt, updated_at = ${exUpdatedExpr}
+        SET name = @name, api_project_id = @apiProjectId, api_group_id = @apiGroupId, visibility = @visibility, payload = @payload, saved_at = @savedAt, updated_at = ${exUpdatedExpr}
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
       const blocked = await guardNewResourceCreate(pool, tenantId, 'api');
       if (blocked) return res.status(blocked.status).json(blocked.body);
       await exReq.query(`
-        INSERT INTO dbo.saved_external_apis (id, tenant_id, owner_user_id, api_project_id, visibility, name, payload, saved_at, updated_at, created_at)
-        VALUES (@id, @tenantId, @ownerUserId, @apiProjectId, @visibility, @name, @payload, @savedAt, ${exUpdatedExpr}, ${exCreatedExpr})
+        INSERT INTO dbo.saved_external_apis (id, tenant_id, owner_user_id, api_project_id, api_group_id, visibility, name, payload, saved_at, updated_at, created_at)
+        VALUES (@id, @tenantId, @ownerUserId, @apiProjectId, @apiGroupId, @visibility, @name, @payload, @savedAt, ${exUpdatedExpr}, ${exCreatedExpr})
       `);
       await refreshAndSaveTenantPlanUsage(pool, tenantId);
     }
@@ -1527,6 +1582,151 @@ export const deleteApiProjectRecord = async (req, res) => {
     return res.json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to delete API project.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+/** API Studio groups — organize APIs within projects (tenant + user scoped). */
+export const listSavedApiGroups = async (req, res) => {
+  let pool;
+  try {
+    const ctx = req.context || {};
+    const tenantId = ctx.tenantId ?? null;
+    const userId = ctx.userId ?? null;
+    if (tenantId == null || userId == null) {
+      return res.status(401).json({ ok: false, message: 'Sign in required to load API groups.' });
+    }
+    pool = await connectToControlSqlServer();
+    await ensureSavedWorkspaceTables(pool);
+    const result = await pool
+      .request()
+      .input('tenantId', sql.Int, Number(tenantId))
+      .input('userId', sql.Int, Number(userId))
+      .query(`
+        SELECT id, owner_user_id, payload
+        FROM dbo.saved_api_groups
+        WHERE tenant_id = @tenantId AND owner_user_id = @userId
+        ORDER BY updated_at DESC
+      `);
+    const groups = (result.recordset || []).map((row) => {
+      const id = String(row.id);
+      const payload = parsePayload(row.payload);
+      return {
+        ...payload,
+        id: payload.id || id,
+        name: payload.name || 'API group',
+        accessLevel: 'edit',
+      };
+    });
+    return res.json({ ok: true, groups });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to list API groups.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+export const saveApiGroupRecord = async (req, res) => {
+  let pool;
+  try {
+    const ctx = req.context || {};
+    const tenantId = ctx.tenantId ?? null;
+    const userId = ctx.userId ?? null;
+    if (tenantId == null || userId == null) {
+      return res.status(401).json({ ok: false, message: 'Sign in required to save API groups.' });
+    }
+    const body = req.body || {};
+    const group = body.group ?? body;
+    const id = String(group?.id || '').trim();
+    const name = String(group?.name || '').trim();
+    if (!id || !name) {
+      return res.status(400).json({ ok: false, message: 'API group id and name are required.' });
+    }
+    const updatedAt = Number(group.updatedAt) || Date.now();
+    const payloadStr = JSON.stringify(group);
+    pool = await connectToControlSqlServer();
+    await ensureSavedWorkspaceTables(pool);
+    const duplicate = await pool
+      .request()
+      .input('tenantId', sql.Int, Number(tenantId))
+      .input('ownerUserId', sql.Int, Number(userId))
+      .input('name', sql.NVarChar, name)
+      .input('id', sql.NVarChar, id)
+      .query(`
+        SELECT TOP 1 id
+        FROM dbo.saved_api_groups
+        WHERE tenant_id = @tenantId
+          AND owner_user_id = @ownerUserId
+          AND LOWER(LTRIM(RTRIM(name))) = LOWER(LTRIM(RTRIM(@name)))
+          AND id <> @id
+      `);
+    if (duplicate.recordset?.length) {
+      return res.status(409).json({ ok: false, message: 'An API group with this name already exists.' });
+    }
+    const agCreatedType = await getColumnDataType(pool, 'saved_api_groups', 'created_at');
+    const agUpdatedType = await getColumnDataType(pool, 'saved_api_groups', 'updated_at');
+    const agCreatedBigInt = agCreatedType === 'bigint';
+    const agUpdatedBigInt = agUpdatedType === 'bigint';
+    const agReq = pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .input('tenantId', sql.Int, Number(tenantId))
+      .input('ownerUserId', sql.Int, Number(userId))
+      .input('name', sql.NVarChar, name)
+      .input('payload', sql.NVarChar(sql.MAX), payloadStr)
+      .input('updatedAt', sql.BigInt, updatedAt);
+    const agCreatedExpr = agCreatedBigInt ? '@updatedAt' : 'SYSDATETIME()';
+    const agUpdatedExpr = agUpdatedBigInt ? '@updatedAt' : 'SYSDATETIME()';
+    const agExists = await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .query(`SELECT TOP 1 id FROM dbo.saved_api_groups WHERE id = @id`);
+    if (agExists.recordset?.length) {
+      await agReq.query(`
+        UPDATE dbo.saved_api_groups
+        SET name = @name, payload = @payload, updated_at = ${agUpdatedExpr}
+        WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
+      `);
+    } else {
+      await agReq.query(`
+        INSERT INTO dbo.saved_api_groups (id, tenant_id, owner_user_id, name, payload, updated_at, created_at)
+        VALUES (@id, @tenantId, @ownerUserId, @name, @payload, ${agUpdatedExpr}, ${agCreatedExpr})
+      `);
+    }
+    return res.json({ ok: true, id });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to save API group.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+export const deleteApiGroupRecord = async (req, res) => {
+  let pool;
+  try {
+    const ctx = req.context || {};
+    const tenantId = ctx.tenantId ?? null;
+    const userId = ctx.userId ?? null;
+    const id = String(req.params?.id || '');
+    if (!id) return res.status(400).json({ ok: false, message: 'Missing API group id.' });
+    if (tenantId == null || userId == null) {
+      return res.status(401).json({ ok: false, message: 'Sign in required.' });
+    }
+    pool = await connectToControlSqlServer();
+    await ensureSavedWorkspaceTables(pool);
+    await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .input('tenantId', sql.Int, Number(tenantId))
+      .input('userId', sql.Int, Number(userId))
+      .query(`DELETE FROM dbo.saved_api_groups WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @userId`);
+    return res.json({ ok: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to delete API group.';
     return res.status(500).json({ ok: false, message });
   } finally {
     await closeControlSqlServer(pool);

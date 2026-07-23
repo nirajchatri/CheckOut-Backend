@@ -22,6 +22,7 @@ import {
   deleteAgentStudioRecord,
   deleteExternalApiRecord,
   deleteApiProjectRecord,
+  deleteApiGroupRecord,
   deleteAutomationProjectRecord,
   deleteMcpServerRecord,
   getPublicDesignStudioPreview,
@@ -35,6 +36,7 @@ import {
   listSavedAgents,
   listSavedExternalApis,
   listSavedApiProjects,
+  listSavedApiGroups,
   listSavedAutomationProjects,
   listSavedMcpServers,
   saveAppRecord,
@@ -44,6 +46,7 @@ import {
   publishDesignStudioPreview,
   saveExternalApiRecord,
   saveApiProjectRecord,
+  saveApiGroupRecord,
   saveAutomationProjectRecord,
   saveMcpServerRecord,
   listHelpdeskTickets,
@@ -284,6 +287,10 @@ apiRouter.delete('/workspace/external-apis/:id', deleteExternalApiRecord);
 apiRouter.get('/workspace/api-projects', listSavedApiProjects);
 apiRouter.post('/workspace/api-projects', saveApiProjectRecord);
 apiRouter.delete('/workspace/api-projects/:id', deleteApiProjectRecord);
+
+apiRouter.get('/workspace/api-groups', listSavedApiGroups);
+apiRouter.post('/workspace/api-groups', saveApiGroupRecord);
+apiRouter.delete('/workspace/api-groups/:id', deleteApiGroupRecord);
 
 apiRouter.get('/workspace/automation-projects', listSavedAutomationProjects);
 apiRouter.post('/workspace/automation-projects', saveAutomationProjectRecord);
