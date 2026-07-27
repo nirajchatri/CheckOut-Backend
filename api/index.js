@@ -130,6 +130,7 @@ import {
   deleteMarketplaceListing,
   getMarketplaceListing,
   getMarketplaceListingByResource,
+  installMarketplaceListing,
   listMarketplaceListings,
   saveMarketplaceListing,
 } from './marketplaceListings.js';
@@ -153,6 +154,8 @@ import {
   updateTenantUser,
 } from './tenantUserManagement.js';
 import { listPlatformPricing, savePlatformPricing } from './platformPricing.js';
+import { getStudioLandingHelp, saveStudioLandingHelp } from './studioLandingHelp.js';
+import { getHelpCenter, saveHelpCenter } from './helpCenter.js';
 import { getPlatformExchangeRates } from './platformExchangeRates.js';
 import {
   submitPlatformEnterpriseLead,
@@ -322,6 +325,10 @@ apiRouter.patch('/platform/customers/:tenantId/status', updatePlatformCustomerSt
 apiRouter.delete('/platform/customers/:tenantId', deletePlatformCustomer);
 apiRouter.get('/platform/pricing', listPlatformPricing);
 apiRouter.put('/platform/pricing', savePlatformPricing);
+apiRouter.get('/platform/studio-help', getStudioLandingHelp);
+apiRouter.put('/platform/studio-help', saveStudioLandingHelp);
+apiRouter.get('/platform/help-center', getHelpCenter);
+apiRouter.put('/platform/help-center', saveHelpCenter);
 apiRouter.get('/platform/exchange-rates', getPlatformExchangeRates);
 apiRouter.post('/platform/pricing/upgrade-request', submitPlatformUpgradeRequest);
 apiRouter.post('/platform/pricing/enterprise-lead', submitPlatformEnterpriseLead);
@@ -379,6 +386,7 @@ apiRouter.get('/marketplace/listings', listMarketplaceListings);
 apiRouter.get('/marketplace/listings/by-resource/:resourceType/:resourceId', getMarketplaceListingByResource);
 apiRouter.get('/marketplace/listings/:id', getMarketplaceListing);
 apiRouter.post('/marketplace/listings', saveMarketplaceListing);
+apiRouter.post('/marketplace/listings/:id/install', installMarketplaceListing);
 apiRouter.delete('/marketplace/listings/:id', deleteMarketplaceListing);
 
 apiRouter.post('/api-builder/sync-slugs', syncApiBuilderSlugRoutes);

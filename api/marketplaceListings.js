@@ -1,6 +1,13 @@
 import crypto from 'node:crypto';
 import sql from 'mssql';
+import { ensureSavedWorkspaceTables } from './controlDb/sqlserverAppData.js';
 import { closeControlSqlServer, connectToControlSqlServer } from './controlDb/sqlserver.js';
+import {
+  guardNewResourceCreate,
+  PlanLimitError,
+  refreshAndSaveTenantPlanUsage,
+  sendPlanLimitError,
+} from './lib/planLimits.js';
 
 const VALID_RESOURCE_TYPES = new Set([
   'application',
@@ -659,6 +666,546 @@ export const saveMarketplaceListing = async (req, res) => {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to save marketplace listing.';
     return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+const RESOURCE_TO_MODULE = {
+  application: 'application',
+  agent: 'agent',
+  dashboard: 'dashboard',
+  api: 'api',
+  automation: 'automation',
+  mcp_server: 'mcp',
+  integration_tool: 'automation',
+  webhook: 'automation',
+};
+
+const newCloneId = (prefix) => `${prefix}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+
+const cloneJson = (value) => JSON.parse(JSON.stringify(value ?? {}));
+
+const sanitizeAgentPayload = (payload) => {
+  const copy = cloneJson(payload);
+  delete copy.publishedAgentSlug;
+  return copy;
+};
+
+const sanitizeDashboardPayload = (payload) => {
+  const copy = cloneJson(payload);
+  delete copy.publishedSlug;
+  delete copy.publishAgentSlug;
+  return copy;
+};
+
+const sanitizeAutomationPayload = (project) => {
+  const copy = cloneJson(project);
+  delete copy.publishedAgentSlug;
+  if (copy.payload && typeof copy.payload === 'object') {
+    delete copy.payload.publishedAgentSlug;
+  }
+  return copy;
+};
+
+function normalizeAgentInstallPayload(rawPayload, fallbackName) {
+  const source = cloneJson(rawPayload);
+  const inner =
+    source?.payload && Array.isArray(source.payload?.nodes)
+      ? source.payload
+      : Array.isArray(source?.nodes)
+        ? source
+        : {};
+  return sanitizeAgentPayload({
+    agentKind: inner.agentKind === 'managerial' ? 'managerial' : 'standalone',
+    workflowName: String(inner.workflowName || source.workflowName || fallbackName || 'Agent workflow'),
+    description:
+      typeof inner.description === 'string'
+        ? inner.description
+        : typeof source.description === 'string'
+          ? source.description
+          : undefined,
+    nodes: Array.isArray(inner.nodes) ? inner.nodes : [],
+    edges: Array.isArray(inner.edges) ? inner.edges : [],
+  });
+}
+
+async function loadAgentSourceForInstall(pool, listing) {
+  const sourceTenantId = Number(listing.tenantId);
+  const sourceResourceId = listing.resourceId;
+  const agentRs = await pool
+    .request()
+    .input('id', sql.NVarChar, sourceResourceId)
+    .input('tenantId', sql.Int, sourceTenantId)
+    .query(`SELECT TOP 1 name, payload FROM dbo.saved_studio_agents WHERE id = @id AND tenant_id = @tenantId`);
+  const agentRow = agentRs.recordset?.[0];
+  if (agentRow) {
+    const name = String(listing.title || agentRow.name || 'Agent').trim() || 'Agent';
+    return {
+      name,
+      payload: normalizeAgentInstallPayload(parseJson(agentRow.payload), name),
+    };
+  }
+
+  const autoRs = await pool
+    .request()
+    .input('id', sql.NVarChar, sourceResourceId)
+    .input('tenantId', sql.Int, sourceTenantId)
+    .query(`SELECT TOP 1 name, payload FROM dbo.saved_automation_projects WHERE id = @id AND tenant_id = @tenantId`);
+  const autoRow = autoRs.recordset?.[0];
+  if (autoRow) {
+    const name = String(listing.title || autoRow.name || 'Agent').trim() || 'Agent';
+    return {
+      name,
+      payload: normalizeAgentInstallPayload(parseJson(autoRow.payload), name),
+    };
+  }
+
+  return null;
+}
+
+async function cloneApplicationListing(pool, listing, tenantId, userId) {
+  const rs = await pool
+    .request()
+    .input('id', sql.NVarChar, listing.resourceId)
+    .input('tenantId', sql.Int, Number(listing.tenantId))
+    .query(`SELECT TOP 1 name, payload FROM dbo.saved_apps WHERE id = @id AND tenant_id = @tenantId`);
+  const row = rs.recordset?.[0];
+  if (!row) throw new Error('Source application is no longer available.');
+  const id = newCloneId('app');
+  const name = String(listing.title || row.name || 'Application').trim() || 'Application';
+  const payload = cloneJson(parseJson(row.payload));
+  const updatedAt = Date.now();
+  const blocked = await guardNewResourceCreate(pool, tenantId, 'application');
+  if (blocked) {
+    const err = new PlanLimitError(blocked.body.message, blocked.body);
+    err.status = blocked.status;
+    throw err;
+  }
+  await pool
+    .request()
+    .input('id', sql.NVarChar, id)
+    .input('tenantId', sql.Int, Number(tenantId))
+    .input('ownerUserId', sql.Int, Number(userId))
+    .input('visibility', sql.NVarChar, 'private')
+    .input('name', sql.NVarChar, name)
+    .input('payload', sql.NVarChar(sql.MAX), JSON.stringify(payload))
+    .input('updatedAt', sql.BigInt, updatedAt)
+    .query(`
+      INSERT INTO dbo.saved_apps (id, tenant_id, owner_user_id, visibility, name, payload, created_at, updated_at)
+      VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, @updatedAt, @updatedAt)
+    `);
+  await refreshAndSaveTenantPlanUsage(pool, tenantId);
+  return { resourceType: 'application', resourceId: id, name, module: 'application' };
+}
+
+async function cloneAgentListing(pool, listing, tenantId, userId) {
+  const source = await loadAgentSourceForInstall(pool, listing);
+  if (!source) throw new Error('Source agent is no longer available.');
+  const id = newCloneId('agent');
+  const name = source.name;
+  const payload = source.payload;
+  const updatedAt = Date.now();
+  const blocked = await guardNewResourceCreate(pool, tenantId, 'agent');
+  if (blocked) {
+    const err = new PlanLimitError(blocked.body.message, blocked.body);
+    err.status = blocked.status;
+    throw err;
+  }
+  await pool
+    .request()
+    .input('id', sql.NVarChar, id)
+    .input('tenantId', sql.Int, Number(tenantId))
+    .input('ownerUserId', sql.Int, Number(userId))
+    .input('visibility', sql.NVarChar, 'private')
+    .input('name', sql.NVarChar, name)
+    .input('payload', sql.NVarChar(sql.MAX), JSON.stringify(payload))
+    .input('updatedAt', sql.BigInt, updatedAt)
+    .query(`
+      INSERT INTO dbo.saved_studio_agents (id, tenant_id, owner_user_id, visibility, name, payload, created_at, updated_at)
+      VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, @updatedAt, @updatedAt)
+    `);
+  await refreshAndSaveTenantPlanUsage(pool, tenantId);
+  return {
+    resourceType: 'agent',
+    resourceId: id,
+    name,
+    module: 'agent',
+    openResource: { name, payload },
+  };
+}
+
+async function cloneDashboardListing(pool, listing, tenantId, userId) {
+  const rs = await pool
+    .request()
+    .input('id', sql.NVarChar, listing.resourceId)
+    .input('tenantId', sql.Int, Number(listing.tenantId))
+    .query(`SELECT TOP 1 name, payload FROM dbo.saved_dashboards WHERE id = @id AND tenant_id = @tenantId`);
+  const row = rs.recordset?.[0];
+  if (!row) throw new Error('Source dashboard is no longer available.');
+  const id = newCloneId('dash');
+  const name = String(listing.title || row.name || 'Dashboard').trim() || 'Dashboard';
+  const payload = sanitizeDashboardPayload(parseJson(row.payload));
+  const updatedAt = Date.now();
+  const blocked = await guardNewResourceCreate(pool, tenantId, 'dashboard');
+  if (blocked) {
+    const err = new PlanLimitError(blocked.body.message, blocked.body);
+    err.status = blocked.status;
+    throw err;
+  }
+  await pool
+    .request()
+    .input('id', sql.NVarChar, id)
+    .input('tenantId', sql.Int, Number(tenantId))
+    .input('ownerUserId', sql.Int, Number(userId))
+    .input('visibility', sql.NVarChar, 'private')
+    .input('name', sql.NVarChar, name)
+    .input('payload', sql.NVarChar(sql.MAX), JSON.stringify(payload))
+    .input('updatedAt', sql.BigInt, updatedAt)
+    .query(`
+      INSERT INTO dbo.saved_dashboards (id, tenant_id, owner_user_id, visibility, name, payload, created_at, updated_at)
+      VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, @updatedAt, @updatedAt)
+    `);
+  await refreshAndSaveTenantPlanUsage(pool, tenantId);
+  return { resourceType: 'dashboard', resourceId: id, name, module: 'dashboard' };
+}
+
+async function cloneAutomationListing(pool, listing, tenantId, userId) {
+  const rs = await pool
+    .request()
+    .input('id', sql.NVarChar, listing.resourceId)
+    .input('tenantId', sql.Int, Number(listing.tenantId))
+    .query(`SELECT TOP 1 name, payload FROM dbo.saved_automation_projects WHERE id = @id AND tenant_id = @tenantId`);
+  const row = rs.recordset?.[0];
+  if (!row) throw new Error('Source automation project is no longer available.');
+  const id = newCloneId('automation');
+  const sourcePayload = sanitizeAutomationPayload(parseJson(row.payload));
+  const name = String(listing.title || sourcePayload.name || row.name || 'Automation').trim() || 'Automation';
+  const payload = { ...sourcePayload, id, name, updatedAt: Date.now() };
+  const updatedAt = Date.now();
+  const blocked = await guardNewResourceCreate(pool, tenantId, 'automation');
+  if (blocked) {
+    const err = new PlanLimitError(blocked.body.message, blocked.body);
+    err.status = blocked.status;
+    throw err;
+  }
+  await pool
+    .request()
+    .input('id', sql.NVarChar, id)
+    .input('tenantId', sql.Int, Number(tenantId))
+    .input('ownerUserId', sql.Int, Number(userId))
+    .input('visibility', sql.NVarChar, 'private')
+    .input('name', sql.NVarChar, name)
+    .input('payload', sql.NVarChar(sql.MAX), JSON.stringify(payload))
+    .input('updatedAt', sql.BigInt, updatedAt)
+    .query(`
+      INSERT INTO dbo.saved_automation_projects (id, tenant_id, owner_user_id, visibility, name, payload, updated_at, created_at)
+      VALUES (@id, @tenantId, @ownerUserId, @visibility, @name, @payload, @updatedAt, @updatedAt)
+    `);
+  await refreshAndSaveTenantPlanUsage(pool, tenantId);
+  return { resourceType: 'automation', resourceId: id, name, module: 'automation' };
+}
+
+async function cloneMcpServerListing(pool, listing, tenantId, userId) {
+  const rs = await pool
+    .request()
+    .input('id', sql.NVarChar, listing.resourceId)
+    .input('tenantId', sql.Int, Number(listing.tenantId))
+    .input('ownerUserId', sql.Int, Number(listing.ownerUserId))
+    .query(`
+      SELECT TOP 1 name, payload
+      FROM dbo.saved_mcp_servers
+      WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
+    `);
+  const row = rs.recordset?.[0];
+  if (!row) throw new Error('Source MCP server is no longer available.');
+  const id = newCloneId('mcp');
+  const sourcePayload = cloneJson(parseJson(row.payload));
+  const name = String(listing.title || sourcePayload.name || row.name || 'MCP server').trim() || 'MCP server';
+  const payload = { ...sourcePayload, id, name, updatedAt: Date.now() };
+  const updatedAt = Date.now();
+  await pool
+    .request()
+    .input('id', sql.NVarChar, id)
+    .input('tenantId', sql.Int, Number(tenantId))
+    .input('ownerUserId', sql.Int, Number(userId))
+    .input('name', sql.NVarChar, name)
+    .input('payload', sql.NVarChar(sql.MAX), JSON.stringify(payload))
+    .input('updatedAt', sql.BigInt, updatedAt)
+    .query(`
+      INSERT INTO dbo.saved_mcp_servers (id, tenant_id, owner_user_id, name, payload, updated_at, created_at)
+      VALUES (@id, @tenantId, @ownerUserId, @name, @payload, @updatedAt, @updatedAt)
+    `);
+  return { resourceType: 'mcp_server', resourceId: id, name, module: 'mcp' };
+}
+
+async function cloneBlueprintApisForProject(pool, sourceTenantId, sourceProjectId, targetTenantId, targetUserId, targetProjectId) {
+  const rs = await pool
+    .request()
+    .input('tenantId', sql.Int, Number(sourceTenantId))
+    .input('projectId', sql.NVarChar, sourceProjectId)
+    .query(`
+      SELECT id, name, payload, api_group_id, visibility
+      FROM dbo.saved_blueprint_apis
+      WHERE tenant_id = @tenantId AND api_project_id = @projectId
+    `);
+  const savedAt = Date.now();
+  for (const row of rs.recordset || []) {
+    const newId = newCloneId('bp');
+    const payload = cloneJson(parseJson(row.payload));
+    payload.id = newId;
+    payload.apiProjectId = targetProjectId;
+    payload.savedAt = savedAt;
+    await pool
+      .request()
+      .input('id', sql.NVarChar, newId)
+      .input('tenantId', sql.Int, Number(targetTenantId))
+      .input('ownerUserId', sql.Int, Number(targetUserId))
+      .input('apiProjectId', sql.NVarChar, targetProjectId)
+      .input('apiGroupId', sql.NVarChar, row.api_group_id != null ? String(row.api_group_id) : null)
+      .input('visibility', sql.NVarChar, 'private')
+      .input('name', sql.NVarChar, String(row.name || payload.name || 'Blueprint API'))
+      .input('payload', sql.NVarChar(sql.MAX), JSON.stringify(payload))
+      .input('savedAt', sql.BigInt, savedAt)
+      .input('updatedAt', sql.BigInt, savedAt)
+      .query(`
+        INSERT INTO dbo.saved_blueprint_apis (
+          id, tenant_id, owner_user_id, api_project_id, api_group_id, visibility, name, payload, saved_at, updated_at, created_at
+        ) VALUES (
+          @id, @tenantId, @ownerUserId, @apiProjectId, @apiGroupId, @visibility, @name, @payload, @savedAt, @updatedAt, @savedAt
+        )
+      `);
+  }
+}
+
+async function cloneExternalApisForProject(pool, sourceTenantId, sourceProjectId, targetTenantId, targetUserId, targetProjectId) {
+  const rs = await pool
+    .request()
+    .input('tenantId', sql.Int, Number(sourceTenantId))
+    .input('projectId', sql.NVarChar, sourceProjectId)
+    .query(`
+      SELECT id, name, payload, api_group_id, visibility
+      FROM dbo.saved_external_apis
+      WHERE tenant_id = @tenantId AND api_project_id = @projectId
+    `);
+  const savedAt = Date.now();
+  for (const row of rs.recordset || []) {
+    const newId = newCloneId('ext');
+    const payload = cloneJson(parseJson(row.payload));
+    payload.id = newId;
+    payload.apiProjectId = targetProjectId;
+    payload.savedAt = savedAt;
+    await pool
+      .request()
+      .input('id', sql.NVarChar, newId)
+      .input('tenantId', sql.Int, Number(targetTenantId))
+      .input('ownerUserId', sql.Int, Number(targetUserId))
+      .input('apiProjectId', sql.NVarChar, targetProjectId)
+      .input('apiGroupId', sql.NVarChar, row.api_group_id != null ? String(row.api_group_id) : null)
+      .input('visibility', sql.NVarChar, 'private')
+      .input('name', sql.NVarChar, String(row.name || payload.name || 'External API'))
+      .input('payload', sql.NVarChar(sql.MAX), JSON.stringify(payload))
+      .input('savedAt', sql.BigInt, savedAt)
+      .input('updatedAt', sql.BigInt, savedAt)
+      .query(`
+        INSERT INTO dbo.saved_external_apis (
+          id, tenant_id, owner_user_id, api_project_id, api_group_id, visibility, name, payload, saved_at, updated_at, created_at
+        ) VALUES (
+          @id, @tenantId, @ownerUserId, @apiProjectId, @apiGroupId, @visibility, @name, @payload, @savedAt, @updatedAt, @savedAt
+        )
+      `);
+  }
+}
+
+async function cloneApiListing(pool, listing, tenantId, userId) {
+  const sourceTenantId = Number(listing.tenantId);
+  const sourceResourceId = listing.resourceId;
+  const updatedAt = Date.now();
+  const blocked = await guardNewResourceCreate(pool, tenantId, 'api');
+  if (blocked) {
+    const err = new PlanLimitError(blocked.body.message, blocked.body);
+    err.status = blocked.status;
+    throw err;
+  }
+
+  let projectRow = null;
+  const projectRs = await pool
+    .request()
+    .input('id', sql.NVarChar, sourceResourceId)
+    .input('tenantId', sql.Int, sourceTenantId)
+    .query(`SELECT TOP 1 name, payload, auth_code, authorization_expiry_date FROM dbo.saved_api_projects WHERE id = @id AND tenant_id = @tenantId`);
+  projectRow = projectRs.recordset?.[0] || null;
+
+  const newProjectId = newCloneId('api-proj');
+  const projectName = String(listing.title || projectRow?.name || 'API project').trim() || 'API project';
+
+  if (projectRow) {
+    const sourcePayload = cloneJson(parseJson(projectRow.payload));
+    const payload = {
+      ...sourcePayload,
+      id: newProjectId,
+      name: projectName,
+      updatedAt,
+    };
+    await pool
+      .request()
+      .input('id', sql.NVarChar, newProjectId)
+      .input('tenantId', sql.Int, Number(tenantId))
+      .input('ownerUserId', sql.Int, Number(userId))
+      .input('visibility', sql.NVarChar, 'private')
+      .input('name', sql.NVarChar, projectName)
+      .input('authCode', sql.NVarChar, projectRow.auth_code != null ? String(projectRow.auth_code) : null)
+      .input('authExpiry', sql.BigInt, projectRow.authorization_expiry_date != null ? Number(projectRow.authorization_expiry_date) : null)
+      .input('payload', sql.NVarChar(sql.MAX), JSON.stringify(payload))
+      .input('updatedAt', sql.BigInt, updatedAt)
+      .query(`
+        INSERT INTO dbo.saved_api_projects (
+          id, tenant_id, owner_user_id, visibility, name, auth_code, authorization_expiry_date, payload, updated_at, created_at
+        ) VALUES (
+          @id, @tenantId, @ownerUserId, @visibility, @name, @authCode, @authExpiry, @payload, @updatedAt, @updatedAt
+        )
+      `);
+    await cloneBlueprintApisForProject(pool, sourceTenantId, sourceResourceId, tenantId, userId, newProjectId);
+    await cloneExternalApisForProject(pool, sourceTenantId, sourceResourceId, tenantId, userId, newProjectId);
+    await refreshAndSaveTenantPlanUsage(pool, tenantId);
+    return { resourceType: 'api', resourceId: newProjectId, name: projectName, module: 'api' };
+  }
+
+  const bpRs = await pool
+    .request()
+    .input('id', sql.NVarChar, sourceResourceId)
+    .input('tenantId', sql.Int, sourceTenantId)
+    .query(`SELECT TOP 1 name, payload, api_group_id FROM dbo.saved_blueprint_apis WHERE id = @id AND tenant_id = @tenantId`);
+  const bpRow = bpRs.recordset?.[0];
+  if (!bpRow) throw new Error('Source API project is no longer available.');
+
+  const payload = {
+    id: newProjectId,
+    name: projectName,
+    description: listing.description || '',
+    apiScope: 'blueprint',
+    updatedAt,
+    createdAt: updatedAt,
+  };
+  await pool
+    .request()
+    .input('id', sql.NVarChar, newProjectId)
+    .input('tenantId', sql.Int, Number(tenantId))
+    .input('ownerUserId', sql.Int, Number(userId))
+    .input('visibility', sql.NVarChar, 'private')
+    .input('name', sql.NVarChar, projectName)
+    .input('authCode', sql.NVarChar, null)
+    .input('authExpiry', sql.BigInt, null)
+    .input('payload', sql.NVarChar(sql.MAX), JSON.stringify(payload))
+    .input('updatedAt', sql.BigInt, updatedAt)
+    .query(`
+      INSERT INTO dbo.saved_api_projects (
+        id, tenant_id, owner_user_id, visibility, name, auth_code, authorization_expiry_date, payload, updated_at, created_at
+      ) VALUES (
+        @id, @tenantId, @ownerUserId, @visibility, @name, @authCode, @authExpiry, @payload, @updatedAt, @updatedAt
+      )
+    `);
+  const newBpId = newCloneId('bp');
+  const bpPayload = cloneJson(parseJson(bpRow.payload));
+  bpPayload.id = newBpId;
+  bpPayload.apiProjectId = newProjectId;
+  bpPayload.savedAt = updatedAt;
+  await pool
+    .request()
+    .input('id', sql.NVarChar, newBpId)
+    .input('tenantId', sql.Int, Number(tenantId))
+    .input('ownerUserId', sql.Int, Number(userId))
+    .input('apiProjectId', sql.NVarChar, newProjectId)
+    .input('apiGroupId', sql.NVarChar, bpRow.api_group_id != null ? String(bpRow.api_group_id) : null)
+    .input('visibility', sql.NVarChar, 'private')
+    .input('name', sql.NVarChar, String(bpRow.name || bpPayload.name || projectName))
+    .input('payload', sql.NVarChar(sql.MAX), JSON.stringify(bpPayload))
+    .input('savedAt', sql.BigInt, updatedAt)
+    .input('updatedAt', sql.BigInt, updatedAt)
+    .query(`
+      INSERT INTO dbo.saved_blueprint_apis (
+        id, tenant_id, owner_user_id, api_project_id, api_group_id, visibility, name, payload, saved_at, updated_at, created_at
+      ) VALUES (
+        @id, @tenantId, @ownerUserId, @apiProjectId, @apiGroupId, @visibility, @name, @payload, @savedAt, @updatedAt, @savedAt
+      )
+    `);
+  await refreshAndSaveTenantPlanUsage(pool, tenantId);
+  return { resourceType: 'api', resourceId: newProjectId, name: projectName, module: 'api' };
+}
+
+async function cloneListingResource(pool, listing, tenantId, userId) {
+  switch (listing.resourceType) {
+    case 'application':
+      return cloneApplicationListing(pool, listing, tenantId, userId);
+    case 'agent':
+      return cloneAgentListing(pool, listing, tenantId, userId);
+    case 'dashboard':
+      return cloneDashboardListing(pool, listing, tenantId, userId);
+    case 'api':
+      return cloneApiListing(pool, listing, tenantId, userId);
+    case 'automation':
+    case 'integration_tool':
+    case 'webhook':
+      return cloneAutomationListing(pool, listing, tenantId, userId);
+    case 'mcp_server':
+      return cloneMcpServerListing(pool, listing, tenantId, userId);
+    default:
+      throw new Error('This listing type cannot be installed yet.');
+  }
+}
+
+/** POST /api/marketplace/listings/:id/install — copy a free public listing into the signed-in user's workspace */
+export const installMarketplaceListing = async (req, res) => {
+  let pool;
+  try {
+    const ctx = req.context || {};
+    const tenantId = ctx.tenantId ?? null;
+    const userId = ctx.userId ?? null;
+    if (tenantId == null || userId == null) {
+      return res.status(401).json({ ok: false, message: 'Sign in to add marketplace projects to your workspace.' });
+    }
+    const id = String(req.params?.id || '').trim();
+    if (!id) return res.status(400).json({ ok: false, message: 'Listing id is required.' });
+
+    pool = await connectToControlSqlServer();
+    await ensureMarketplaceTables(pool);
+    await ensureSavedWorkspaceTables(pool);
+
+    const result = await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .query(`
+        SELECT ${LISTING_SELECT_COLUMNS}
+        FROM dbo.marketplace_public_listings
+        WHERE id = @id AND is_public = 1
+      `);
+    const row = result.recordset?.[0];
+    if (!row) return res.status(404).json({ ok: false, message: 'Listing not found.' });
+    const listing = rowToListing(row);
+
+    if (listing.pricingType !== 'free') {
+      return res.status(400).json({ ok: false, message: 'Paid listings are not available for one-click install yet.' });
+    }
+    if (Number(listing.tenantId) === Number(tenantId) && Number(listing.ownerUserId) === Number(userId)) {
+      return res.status(400).json({ ok: false, message: 'You already own this project in your workspace.' });
+    }
+
+    const installed = await cloneListingResource(pool, listing, tenantId, userId);
+    const module = RESOURCE_TO_MODULE[listing.resourceType] || installed.module;
+    return res.json({
+      ok: true,
+      ...installed,
+      module,
+      listingId: listing.id,
+      message: `Added “${installed.name}” to your workspace.`,
+    });
+  } catch (error) {
+    if (error instanceof PlanLimitError) {
+      return sendPlanLimitError(res, error);
+    }
+    const message = error instanceof Error ? error.message : 'Unable to install marketplace listing.';
+    const status = error?.status === 403 ? 403 : 500;
+    return res.status(status).json({ ok: false, message });
   } finally {
     await closeControlSqlServer(pool);
   }
