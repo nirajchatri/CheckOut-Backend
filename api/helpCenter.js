@@ -33,7 +33,31 @@ function normalizeImageUrl(value) {
   if (!url) return undefined;
   if (url.startsWith('data:image/') && url.length <= 2_500_000) return url;
   if (/^https?:\/\//i.test(url) && url.length <= 2048) return url;
+  if (url.startsWith('/help-center/') && url.length <= 512) return url;
   return undefined;
+}
+
+function normalizeStringArray(value) {
+  if (!Array.isArray(value)) return undefined;
+  const items = value.map((item) => String(item || '').trim()).filter(Boolean);
+  return items.length ? items : undefined;
+}
+
+function normalizeGuideStep(raw, index) {
+  if (!raw || typeof raw !== 'object') return null;
+  const heading = String(raw.heading || '').trim();
+  const description = String(raw.description || '').trim();
+  if (!heading || !description) return null;
+  const id = String(raw.id || `guide-${index + 1}`).trim();
+  const bullets = normalizeStringArray(raw.bullets);
+  const imageUrl = normalizeImageUrl(raw.imageUrl);
+  return {
+    id,
+    heading,
+    description,
+    ...(bullets ? { bullets } : {}),
+    ...(imageUrl ? { imageUrl } : {}),
+  };
 }
 
 function normalizeFaq(raw, index) {
@@ -58,6 +82,8 @@ function normalizeTopic(raw) {
   const label = String(raw.label || '').trim();
   const summary = String(raw.summary || '').trim();
   const summaryImageUrl = normalizeImageUrl(raw.summaryImageUrl);
+  const guideStepsRaw = Array.isArray(raw.guideSteps) ? raw.guideSteps : [];
+  const guideSteps = guideStepsRaw.map(normalizeGuideStep).filter(Boolean);
   const faqsRaw = Array.isArray(raw.faqs) ? raw.faqs : [];
   const faqs = faqsRaw.map(normalizeFaq).filter(Boolean);
   if (!label || !summary || !faqs.length) return null;
@@ -66,6 +92,7 @@ function normalizeTopic(raw) {
     label,
     summary,
     ...(summaryImageUrl ? { summaryImageUrl } : {}),
+    ...(Array.isArray(raw.guideSteps) ? { guideSteps } : {}),
     faqs,
   };
 }
