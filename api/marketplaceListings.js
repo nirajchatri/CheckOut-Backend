@@ -139,21 +139,31 @@ const rowToListing = (row) => {
   };
 };
 
-const publicListingShape = (listing) => ({
-  id: listing.id,
-  resourceType: listing.resourceType,
-  resourceId: listing.resourceId,
-  title: listing.title,
-  description: listing.description,
-  category: listing.category,
-  pricingType: listing.pricingType,
-  priceAmount: listing.priceAmount,
-  currency: listing.currency,
-  listingPayload: listing.listingPayload,
-  applicationImage: listing.applicationImage ?? null,
-  publishedAt: listing.publishedAt,
-  updatedAt: listing.updatedAt,
-});
+const publicListingShape = (listing, ctx = {}) => {
+  const tenantId = ctx.tenantId ?? null;
+  const userId = ctx.userId ?? null;
+  const canDelete =
+    tenantId != null &&
+    userId != null &&
+    Number(listing.tenantId) === Number(tenantId) &&
+    Number(listing.ownerUserId) === Number(userId);
+  return {
+    id: listing.id,
+    resourceType: listing.resourceType,
+    resourceId: listing.resourceId,
+    title: listing.title,
+    description: listing.description,
+    category: listing.category,
+    pricingType: listing.pricingType,
+    priceAmount: listing.priceAmount,
+    currency: listing.currency,
+    listingPayload: listing.listingPayload,
+    applicationImage: listing.applicationImage ?? null,
+    publishedAt: listing.publishedAt,
+    updatedAt: listing.updatedAt,
+    ...(canDelete ? { canDelete: true } : {}),
+  };
+};
 
 const parseJson = (raw) => {
   if (raw == null) return {};
@@ -426,7 +436,9 @@ export const listMarketplaceListings = async (req, res) => {
       WHERE ${where}
       ORDER BY updated_at DESC
     `);
-    const listings = (result.recordset || []).map((row) => publicListingShape(rowToListing(row)));
+    const listings = (result.recordset || []).map((row) =>
+      publicListingShape(rowToListing(row), req.context || {})
+    );
     return res.json({ ok: true, listings, count: listings.length });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to list marketplace listings.';
@@ -456,7 +468,7 @@ export const getMarketplaceListing = async (req, res) => {
     if (!row) return res.status(404).json({ ok: false, message: 'Listing not found.' });
     const listing = rowToListing(row);
     const detail = await resolveListingDetail(pool, listing);
-    return res.json({ ok: true, listing: publicListingShape(listing), detail });
+    return res.json({ ok: true, listing: publicListingShape(listing, req.context || {}), detail });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to load marketplace listing.';
     return res.status(500).json({ ok: false, message });
