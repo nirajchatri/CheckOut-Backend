@@ -216,6 +216,57 @@ export async function sendPasswordChangedEmail({ toEmail, fullName, smtp = getSm
   await sendMail({ to: toEmail, subject, text, html, smtp });
 }
 
+export async function sendUserNotificationEmail({
+  toEmail,
+  fullName,
+  title,
+  body,
+  smtp = getSmtpConfig(),
+}) {
+  if (!smtp.isConfigured) {
+    return { sent: false, error: 'SMTP not configured.' };
+  }
+  const loginUrl = getStudioLoginUrl();
+  const displayName = String(fullName || toEmail).trim() || 'there';
+  const subject = String(title || 'XeroCode.ai notification').trim();
+  const messageBody = String(body || '').trim();
+
+  const text = [
+    `Hi ${displayName},`,
+    '',
+    subject,
+    '',
+    messageBody,
+    '',
+    `Sign in to view all notifications: ${loginUrl}`,
+    '',
+    '— The XeroCode.ai team',
+  ].join('\n');
+
+  const html = `
+    <div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.55;color:#0f172a;max-width:560px;">
+      <p>Hi ${escapeHtml(displayName)},</p>
+      <div style="margin:20px 0;padding:16px 18px;border:1px solid #e2e8f0;border-radius:12px;background:#f8fafc;">
+        <p style="margin:0 0 10px;font-size:15px;font-weight:600;color:#0f172a;">${escapeHtml(subject)}</p>
+        <p style="margin:0;color:#334155;white-space:pre-wrap;">${escapeHtml(messageBody)}</p>
+      </div>
+      <p style="margin:0 0 16px;">
+        <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Open XeroCode.ai</a>
+      </p>
+      <p style="font-size:13px;color:#64748b;">You can also view this and other updates from the notification bell in the studio header.</p>
+      <p style="font-size:13px;color:#64748b;">— The XeroCode.ai team</p>
+    </div>
+  `;
+
+  try {
+    await sendMail({ to: toEmail, subject, text, html, smtp });
+    return { sent: true };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to send notification email.';
+    return { sent: false, error: message };
+  }
+}
+
 const PLAN_LABELS = {
   builder: 'Builder',
   professional: 'Professional',

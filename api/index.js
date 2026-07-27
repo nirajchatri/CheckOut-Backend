@@ -128,12 +128,20 @@ import {
 } from './apiBuilderSlugRoutes.js';
 import {
   deleteMarketplaceListing,
+  approveMarketplaceListing,
   getMarketplaceListing,
   getMarketplaceListingByResource,
   installMarketplaceListing,
   listMarketplaceListings,
   saveMarketplaceListing,
 } from './marketplaceListings.js';
+import {
+  getUnreadNotificationCount,
+  listAllNotifications,
+  listRecentNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+} from './notifications.js';
 import { postAgentStudioWorkflowRun } from './agentStudioWorkflow.js';
 import { postAgentStudioMcpTest } from './agentStudioMcpTest.js';
 import { closeControlSqlServer, connectToControlSqlServer } from './controlDb/sqlserver.js';
@@ -381,11 +389,19 @@ apiRouter.delete('/connections/:id/tables', enforcePublicApiJwtConnectionScope, 
 apiRouter.post('/public-api-token/issue', issuePublicApiBearerToken);
 apiRouter.get('/workspace/public-api-token', getStoredPublicApiBearerToken);
 
+/** User notifications (MSSQL persisted inbox) */
+apiRouter.get('/notifications/recent', listRecentNotifications);
+apiRouter.get('/notifications/unread-count', getUnreadNotificationCount);
+apiRouter.get('/notifications', listAllNotifications);
+apiRouter.post('/notifications/read-all', markAllNotificationsRead);
+apiRouter.post('/notifications/:id/read', markNotificationRead);
+
 /** Marketplace — public catalog + owner publish */
 apiRouter.get('/marketplace/listings', listMarketplaceListings);
 apiRouter.get('/marketplace/listings/by-resource/:resourceType/:resourceId', getMarketplaceListingByResource);
 apiRouter.get('/marketplace/listings/:id', getMarketplaceListing);
 apiRouter.post('/marketplace/listings', saveMarketplaceListing);
+apiRouter.post('/marketplace/listings/:id/approve', approveMarketplaceListing);
 apiRouter.post('/marketplace/listings/:id/install', installMarketplaceListing);
 apiRouter.delete('/marketplace/listings/:id', deleteMarketplaceListing);
 

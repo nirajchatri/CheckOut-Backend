@@ -8,6 +8,12 @@ import {
   refreshAndSaveTenantPlanUsage,
   sendPlanLimitError,
 } from './lib/planLimits.js';
+import { isPlatformSuperAdminEmail } from './lib/platformSuperAdmin.js';
+import {
+  notifyMarketplaceApproved,
+  notifyMarketplaceRemoved,
+  notifyMarketplaceSubmitted,
+} from './lib/marketplaceNotifications.js';
 
 const VALID_RESOURCE_TYPES = new Set([
   'application',
@@ -42,6 +48,7 @@ const RESOURCE_TO_CATEGORY = {
 };
 
 const VALID_PRICING_TYPES = new Set(['free', 'paid']);
+const VALID_APPROVAL_STATUSES = new Set(['pending', 'approved']);
 const MAX_APPLICATION_IMAGE_CHARS = 3_500_000;
 
 export const ensureMarketplaceTables = async (pool) => {
@@ -78,11 +85,23 @@ export const ensureMarketplaceTables = async (pool) => {
       ALTER TABLE dbo.marketplace_public_listings ADD application_image NVARCHAR(MAX) NULL;
     END
   `);
+  await pool.request().query(`
+    IF COL_LENGTH('dbo.marketplace_public_listings', 'approval_status') IS NULL
+    BEGIN
+      ALTER TABLE dbo.marketplace_public_listings
+        ADD approval_status NVARCHAR(20) NOT NULL CONSTRAINT DF_marketplace_approval_status DEFAULT 'approved';
+    END
+  `);
+  await pool.request().query(`
+    UPDATE dbo.marketplace_public_listings
+    SET approval_status = 'approved'
+    WHERE approval_status IS NULL OR LTRIM(RTRIM(approval_status)) = '';
+  `);
 };
 
 const LISTING_SELECT_COLUMNS = `
   id, resource_type, resource_id, tenant_id, owner_user_id, title, description,
-  category, is_public, pricing_type, price_amount, currency, listing_payload,
+  category, is_public, approval_status, pricing_type, price_amount, currency, listing_payload,
   application_image, published_at, updated_at, created_at
 `;
 
@@ -128,6 +147,9 @@ const rowToListing = (row) => {
     description: row.description != null ? String(row.description) : '',
     category: String(row.category || ''),
     isPublic: Boolean(row.is_public),
+    approvalStatus: VALID_APPROVAL_STATUSES.has(String(row.approval_status || '').trim())
+      ? String(row.approval_status).trim()
+      : 'approved',
     pricingType: String(row.pricing_type || 'free'),
     priceAmount: row.price_amount != null ? Number(row.price_amount) : null,
     currency: row.currency != null ? String(row.currency) : 'USD',
@@ -139,14 +161,9 @@ const rowToListing = (row) => {
   };
 };
 
-const publicListingShape = (listing, ctx = {}) => {
-  const tenantId = ctx.tenantId ?? null;
-  const userId = ctx.userId ?? null;
-  const canDelete =
-    tenantId != null &&
-    userId != null &&
-    Number(listing.tenantId) === Number(tenantId) &&
-    Number(listing.ownerUserId) === Number(userId);
+const publicListingShape = (listing, options = {}) => {
+  const canDelete = Boolean(options.canDeleteAsSuperAdmin);
+  const canApprove = Boolean(options.canApproveAsSuperAdmin) && listing.approvalStatus === 'pending';
   return {
     id: listing.id,
     resourceType: listing.resourceType,
@@ -161,9 +178,33 @@ const publicListingShape = (listing, ctx = {}) => {
     applicationImage: listing.applicationImage ?? null,
     publishedAt: listing.publishedAt,
     updatedAt: listing.updatedAt,
+    approvalStatus: listing.approvalStatus,
+    ...(options.isOwnPending ? { isOwnPending: true } : {}),
     ...(canDelete ? { canDelete: true } : {}),
+    ...(canApprove ? { canApprove: true } : {}),
   };
 };
+
+function isListingOwner(listing, ctx) {
+  return (
+    ctx?.tenantId != null &&
+    ctx?.userId != null &&
+    Number(listing.tenantId) === Number(ctx.tenantId) &&
+    Number(listing.ownerUserId) === Number(ctx.userId)
+  );
+}
+
+function canViewMarketplaceListing(listing, ctx) {
+  if (!listing?.isPublic) return false;
+  if (listing.approvalStatus === 'approved') return true;
+  if (isPlatformSuperAdminRequest(ctx)) return true;
+  return isListingOwner(listing, ctx);
+}
+
+/** Platform super-admin may moderate marketplace listings from any tenant. */
+function isPlatformSuperAdminRequest(ctx) {
+  return isPlatformSuperAdminEmail(ctx?.email);
+}
 
 const parseJson = (raw) => {
   if (raw == null) return {};
@@ -417,11 +458,22 @@ async function resolveListingDetail(pool, listing) {
   return base;
 }
 
-/** GET /api/marketplace/listings — public browse (optional ?category=) */
+/** GET /api/marketplace/listings — browse (optional ?category=, ?approval=pending|approved) */
 export const listMarketplaceListings = async (req, res) => {
   let pool;
   try {
     const category = String(req.query?.category || '').trim();
+    const approvalFilter = String(req.query?.approval || 'approved').trim().toLowerCase();
+    const ctx = req.context || {};
+    const isSuperAdmin = isPlatformSuperAdminRequest(ctx);
+
+    if (approvalFilter === 'pending' && !isSuperAdmin) {
+      return res.status(403).json({ ok: false, message: 'Platform super-admin access required.' });
+    }
+    if (approvalFilter !== 'pending' && approvalFilter !== 'approved') {
+      return res.status(400).json({ ok: false, message: 'Invalid approval filter.' });
+    }
+
     pool = await connectToControlSqlServer();
     await ensureMarketplaceTables(pool);
     const rq = pool.request();
@@ -430,16 +482,36 @@ export const listMarketplaceListings = async (req, res) => {
       rq.input('category', sql.NVarChar, category);
       where += ' AND category = @category';
     }
+
+    if (approvalFilter === 'pending') {
+      where += " AND approval_status = 'pending'";
+    } else if (ctx.tenantId != null && ctx.userId != null) {
+      rq.input('tenantId', sql.Int, Number(ctx.tenantId));
+      rq.input('userId', sql.Int, Number(ctx.userId));
+      where += ` AND (
+        approval_status = 'approved'
+        OR (approval_status = 'pending' AND tenant_id = @tenantId AND owner_user_id = @userId)
+      )`;
+    } else {
+      where += " AND approval_status = 'approved'";
+    }
+
     const result = await rq.query(`
       SELECT ${LISTING_SELECT_COLUMNS}
       FROM dbo.marketplace_public_listings
       WHERE ${where}
       ORDER BY updated_at DESC
     `);
-    const listings = (result.recordset || []).map((row) =>
-      publicListingShape(rowToListing(row), req.context || {})
-    );
-    return res.json({ ok: true, listings, count: listings.length });
+    const listings = (result.recordset || []).map((row) => {
+      const listing = rowToListing(row);
+      const isOwnPending = listing.approvalStatus === 'pending' && isListingOwner(listing, ctx);
+      return publicListingShape(listing, {
+        canDeleteAsSuperAdmin: isSuperAdmin,
+        canApproveAsSuperAdmin: isSuperAdmin,
+        isOwnPending,
+      });
+    });
+    return res.json({ ok: true, listings, count: listings.length, approval: approvalFilter });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to list marketplace listings.';
     return res.status(500).json({ ok: false, message });
@@ -467,8 +539,22 @@ export const getMarketplaceListing = async (req, res) => {
     const row = result.recordset?.[0];
     if (!row) return res.status(404).json({ ok: false, message: 'Listing not found.' });
     const listing = rowToListing(row);
+    if (!canViewMarketplaceListing(listing, req.context || {})) {
+      return res.status(404).json({ ok: false, message: 'Listing not found.' });
+    }
     const detail = await resolveListingDetail(pool, listing);
-    return res.json({ ok: true, listing: publicListingShape(listing, req.context || {}), detail });
+    const ctx = req.context || {};
+    const isSuperAdmin = isPlatformSuperAdminRequest(ctx);
+    const isOwnPending = listing.approvalStatus === 'pending' && isListingOwner(listing, ctx);
+    return res.json({
+      ok: true,
+      listing: publicListingShape(listing, {
+        canDeleteAsSuperAdmin: isSuperAdmin,
+        canApproveAsSuperAdmin: isSuperAdmin,
+        isOwnPending,
+      }),
+      detail,
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to load marketplace listing.';
     return res.status(500).json({ ok: false, message });
@@ -595,6 +681,7 @@ export const saveMarketplaceListing = async (req, res) => {
       .input('description', sql.NVarChar(sql.MAX), description || null)
       .input('category', sql.NVarChar, category)
       .input('isPublic', sql.Bit, 1)
+      .input('approvalStatus', sql.NVarChar, 'pending')
       .input('pricingType', sql.NVarChar, pricingType)
       .input('priceAmount', sql.Decimal(18, 2), priceAmount)
       .input('currency', sql.NVarChar, currency)
@@ -609,7 +696,7 @@ export const saveMarketplaceListing = async (req, res) => {
       await rq.query(`
         UPDATE dbo.marketplace_public_listings
         SET title = @title, description = @description, category = @category,
-            is_public = @isPublic, pricing_type = @pricingType, price_amount = @priceAmount,
+            is_public = @isPublic, approval_status = @approvalStatus, pricing_type = @pricingType, price_amount = @priceAmount,
             currency = @currency, listing_payload = @listingPayload,
             application_image = @applicationImage, updated_at = @updatedAt
         WHERE id = @id
@@ -621,11 +708,11 @@ export const saveMarketplaceListing = async (req, res) => {
         .query(`
           INSERT INTO dbo.marketplace_public_listings (
             id, resource_type, resource_id, tenant_id, owner_user_id, title, description,
-            category, is_public, pricing_type, price_amount, currency, listing_payload,
+            category, is_public, approval_status, pricing_type, price_amount, currency, listing_payload,
             application_image, published_at, updated_at, created_at
           ) VALUES (
             @id, @resourceType, @resourceId, @tenantId, @ownerUserId, @title, @description,
-            @category, @isPublic, @pricingType, @priceAmount, @currency, @listingPayload,
+            @category, @isPublic, @approvalStatus, @pricingType, @priceAmount, @currency, @listingPayload,
             @applicationImage, @publishedAt, @updatedAt, @createdAt
           )
         `);
@@ -641,6 +728,7 @@ export const saveMarketplaceListing = async (req, res) => {
       description,
       category,
       isPublic: true,
+      approvalStatus: 'pending',
       pricingType,
       priceAmount,
       currency,
@@ -674,7 +762,13 @@ export const saveMarketplaceListing = async (req, res) => {
       console.error('marketplace listing_payload enrich:', enrichErr);
     }
 
-    return res.json({ ok: true, id, isPublic: true });
+    try {
+      await notifyMarketplaceSubmitted(pool, storedListing);
+    } catch (notifyErr) {
+      console.error('marketplace submit notification:', notifyErr);
+    }
+
+    return res.json({ ok: true, id, isPublic: true, approvalStatus: 'pending' });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to save marketplace listing.';
     return res.status(500).json({ ok: false, message });
@@ -1195,6 +1289,10 @@ export const installMarketplaceListing = async (req, res) => {
     if (!row) return res.status(404).json({ ok: false, message: 'Listing not found.' });
     const listing = rowToListing(row);
 
+    if (listing.approvalStatus !== 'approved') {
+      return res.status(403).json({ ok: false, message: 'This listing is pending approval and cannot be installed yet.' });
+    }
+
     if (listing.pricingType !== 'free') {
       return res.status(400).json({ ok: false, message: 'Paid listings are not available for one-click install yet.' });
     }
@@ -1223,7 +1321,53 @@ export const installMarketplaceListing = async (req, res) => {
   }
 };
 
-/** DELETE /api/marketplace/listings/:id — unpublish */
+/** POST /api/marketplace/listings/:id/approve — platform super-admin approves a pending listing */
+export const approveMarketplaceListing = async (req, res) => {
+  let pool;
+  try {
+    const ctx = req.context || {};
+    if (!isPlatformSuperAdminRequest(ctx)) {
+      return res.status(403).json({ ok: false, message: 'Platform super-admin access required.' });
+    }
+    const id = String(req.params?.id || '').trim();
+    if (!id) return res.status(400).json({ ok: false, message: 'Listing id is required.' });
+    pool = await connectToControlSqlServer();
+    await ensureMarketplaceTables(pool);
+    const existing = await pool.request().input('id', sql.NVarChar, id).query(`
+        SELECT ${LISTING_SELECT_COLUMNS}
+        FROM dbo.marketplace_public_listings
+        WHERE id = @id AND is_public = 1 AND approval_status = 'pending'
+      `);
+    const listingRow = existing.recordset?.[0];
+    if (!listingRow) {
+      return res.status(404).json({ ok: false, message: 'Pending listing not found.' });
+    }
+    const listing = rowToListing(listingRow);
+    const now = Date.now();
+    await pool
+      .request()
+      .input('id', sql.NVarChar, id)
+      .input('updatedAt', sql.BigInt, now)
+      .query(`
+        UPDATE dbo.marketplace_public_listings
+        SET approval_status = 'approved', updated_at = @updatedAt
+        WHERE id = @id AND is_public = 1 AND approval_status = 'pending'
+      `);
+    try {
+      await notifyMarketplaceApproved(pool, listing);
+    } catch (notifyErr) {
+      console.error('marketplace approve notification:', notifyErr);
+    }
+    return res.json({ ok: true, id, approvalStatus: 'approved' });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to approve marketplace listing.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+/** DELETE /api/marketplace/listings/:id — unpublish (platform super-admin only) */
 export const deleteMarketplaceListing = async (req, res) => {
   let pool;
   try {
@@ -1237,17 +1381,28 @@ export const deleteMarketplaceListing = async (req, res) => {
     if (!id) return res.status(400).json({ ok: false, message: 'Listing id is required.' });
     pool = await connectToControlSqlServer();
     await ensureMarketplaceTables(pool);
-    const result = await pool
-      .request()
-      .input('id', sql.NVarChar, id)
-      .input('tenantId', sql.Int, Number(tenantId))
-      .input('userId', sql.Int, Number(userId))
-      .query(`
-        DELETE FROM dbo.marketplace_public_listings
-        WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @userId
+    const isSuperAdmin = isPlatformSuperAdminRequest(ctx);
+    if (!isSuperAdmin) {
+      return res.status(403).json({ ok: false, message: 'Platform super-admin access required.' });
+    }
+    const existing = await pool.request().input('id', sql.NVarChar, id).query(`
+        SELECT ${LISTING_SELECT_COLUMNS}
+        FROM dbo.marketplace_public_listings
+        WHERE id = @id
       `);
-    if (!result.rowsAffected?.[0]) {
+    const listingRow = existing.recordset?.[0];
+    if (!listingRow) {
       return res.status(404).json({ ok: false, message: 'Listing not found.' });
+    }
+    const listing = rowToListing(listingRow);
+    await pool.request().input('id', sql.NVarChar, id).query(`
+        DELETE FROM dbo.marketplace_public_listings
+        WHERE id = @id
+      `);
+    try {
+      await notifyMarketplaceRemoved(pool, listing);
+    } catch (notifyErr) {
+      console.error('marketplace remove notification:', notifyErr);
     }
     return res.json({ ok: true });
   } catch (error) {
