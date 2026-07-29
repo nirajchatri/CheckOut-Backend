@@ -1,12 +1,20 @@
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { apiRouter } from '../api/index.js';
 import { bootstrapControlDbTables } from '../api/controlDb/sqlserverConnections.js';
 import { listReachableApiUrls, resolveLocalListenConfig } from '../config/apiEndpoints.js';
 
-dotenv.config({ path: '.env' });
-dotenv.config({ path: '.env.local', override: true });
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const backendRoot = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(backendRoot, '..');
+
+for (const base of [backendRoot, repoRoot]) {
+  dotenv.config({ path: path.join(base, '.env') });
+  dotenv.config({ path: path.join(base, '.env.local'), override: true });
+}
 
 const app = express();
 const { host, port } = resolveLocalListenConfig();

@@ -142,8 +142,10 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
 } from './notifications.js';
-import { postAgentStudioWorkflowRun } from './agentStudioWorkflow.js';
-import { postAgentStudioMcpTest } from './agentStudioMcpTest.js';
+import { getAgentStudioWorkflowRuns, postAgentStudioWorkflowRun } from './agentStudioWorkflow.js';
+import { getGoogleMcpOAuthStatus, postAgentStudioMcpTest } from './agentStudioMcpTest.js';
+import { postAgentStudioMcpInspectToken } from './agentStudioMcpInspectToken.js';
+import { postAgentStudioAgentRun } from './agentStudioAgentRun.js';
 import { closeControlSqlServer, connectToControlSqlServer } from './controlDb/sqlserver.js';
 import {
   createTenantUser,
@@ -232,8 +234,12 @@ apiRouter.get('/health/ready', async (_req, res) => {
 });
 
 apiRouter.post('/agent-studio/workflow/run', postAgentStudioWorkflowRun);
+apiRouter.get('/agent-studio/workflow/runs', getAgentStudioWorkflowRuns);
 apiRouter.post('/agent-studio/publish', publishAgentWorkflow);
 apiRouter.post('/agent-studio/mcp/test', postAgentStudioMcpTest);
+apiRouter.get('/agent-studio/mcp/google-oauth-status', getGoogleMcpOAuthStatus);
+apiRouter.post('/agent-studio/mcp/inspect-token', postAgentStudioMcpInspectToken);
+apiRouter.post('/agent-studio/agent/run', postAgentStudioAgentRun);
 
 apiRouter.get('/profile', getUserProfile);
 apiRouter.put('/profile', saveUserProfile);

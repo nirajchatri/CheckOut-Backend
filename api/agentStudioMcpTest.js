@@ -1,108 +1,39 @@
 /**
  * POST /api/agent-studio/mcp/test
- * Server-side MCP HTTP reachability + lightweight JSON-RPC initialize check.
+ * MCP handshake + Drive API v3 probe (hosted MCP data plane is often blocked).
  */
 
-const INIT_RPC = Object.freeze({
-  jsonrpc: '2.0',
-  id: 1,
-  method: 'initialize',
-  params: {
-    protocolVersion: '2025-06-18',
-    capabilities: {},
-    clientInfo: { name: 'xerocode-agent-studio', version: '0.0.0' },
-  },
-});
-
-const FETCH_TIMEOUT_MS = 18_000;
-
-/** @param {string} urlString @param {string} body */
-function mcpUnexpectedResponseError(status, body, urlString) {
-  const trimmed = String(body ?? '').trim();
-  const lower = trimmed.toLowerCase();
-  let host = '';
-  try {
-    host = new URL(urlString).hostname.toLowerCase();
-  } catch {
-    host = '';
-  }
-
-  const isHtml = lower.startsWith('<!doctype') || lower.startsWith('<html');
-
-  if (isHtml) {
-    if (host.includes('accounts.google.com') || (host.includes('google.com') && lower.includes('signin'))) {
-      return (
-        'That URL is a Google sign-in page, not an MCP server. Gmail does not expose accounts.google.com as a Streamable HTTP MCP endpoint. ' +
-        'Use a hosted MCP bridge (e.g. Zapier MCP, Pipedream) or your own HTTPS MCP server URL, and put your OAuth access token in Credential.'
-      );
-    }
-    if (host.includes('login.microsoftonline.com') || host.includes('login.live.com')) {
-      return (
-        'That URL is a Microsoft login page, not an MCP server. Use a remote Streamable HTTP MCP bridge URL plus a Graph OAuth token in Credential.'
-      );
-    }
-    if (host.includes('console.cloud.google.com')) {
-      return (
-        'That URL is the Google Cloud Console, not an MCP server. Create OAuth credentials there, then point URL at your MCP bridge HTTPS endpoint.'
-      );
-    }
-    return (
-      'The server returned an HTML web page instead of MCP JSON-RPC. Paste your Streamable HTTP MCP endpoint (HTTPS), not a sign-in or marketing page.'
-    );
-  }
-
-  const preview = trimmed.slice(0, 120);
-  return `Unexpected response (${status}). Check that this is your MCP Streamable HTTP endpoint.${preview ? ` Preview: ${preview}${trimmed.length > 120 ? '…' : ''}` : ''}`;
-}
-
-function bearerHeader(raw) {
-  const t = String(raw ?? '').trim();
-  if (!t) return null;
-  if (/^Bearer\s+/i.test(t)) return t;
-  return `Bearer ${t}`;
-}
-
-/** Trailing slash on path often yields 404 on Google MCP (e.g. /mcp/v1/). */
-function normalizeMcpUrl(urlString) {
-  const raw = String(urlString ?? '').trim();
-  if (!raw) return raw;
-  try {
-    const u = new URL(raw);
-    if (u.pathname.length > 1 && u.pathname.endsWith('/')) {
-      u.pathname = u.pathname.replace(/\/+$/, '');
-    }
-    return u.toString();
-  } catch {
-    return raw.replace(/\/+$/, '');
-  }
-}
-
-/** @param {number} status @param {string} body @param {string} urlString */
-function mcpHandshakeError(status, body, urlString) {
-  const trimmed = String(body ?? '').trim();
-  let host = '';
-  try {
-    host = new URL(urlString).hostname.toLowerCase();
-  } catch {
-    host = '';
-  }
-  if (status === 404) {
-    if (host === 'gmailmcp.googleapis.com') {
-      const hadSlash = /\/mcp\/v1\/$/i.test(urlString) || /\/$/.test(urlString.replace(/\?.*$/, ''));
-      return hadSlash
-        ? 'HTTP 404 — remove the trailing slash. Use exactly https://gmailmcp.googleapis.com/mcp/v1 (no slash at the end).'
-        : 'HTTP 404 — Gmail MCP path not found. Use https://gmailmcp.googleapis.com/mcp/v1 and enable Gmail MCP API in your Google Cloud project.';
-    }
-    return `Could not complete handshake (HTTP 404). Check the MCP path — many servers use /mcp or /mcp/v1 with no trailing slash.${trimmed && !trimmed.startsWith('<') ? ` ${trimmed.slice(0, 120)}` : ''}`;
-  }
-  const hint = trimmed && !trimmed.startsWith('<') ? ` ${trimmed.slice(0, 160)}${trimmed.length > 160 ? '…' : ''}` : '';
-  return `Could not complete handshake (HTTP ${status}).${hint}`;
-}
+import {
+  mcpConnect,
+  mcpListTools,
+  normalizeMcpUrl,
+  normalizeOAuthAccessToken,
+} from './lib/mcpHttpClient.js';
+import {
+  HOSTED_GOOGLE_MCP_PREVIEW_NOTE,
+  probeGoogleDriveApiAccess,
+} from './lib/googleDriveRestClient.js';
+import { probeGmailApiAccess } from './lib/gmailRestClient.js';
+import {
+  analyzeGoogleMcpScopes,
+  formatGoogleScopeDiagnostics,
+  getGoogleOAuthClientConfig,
+  googleMcpDisplayName,
+  inspectGoogleAccessToken,
+  isGoogleOfficialMcpServer,
+  resolveGoogleAccessToken,
+  validateGoogleMcpCredentialShape,
+} from './lib/mcpGoogleOAuth.js';
 
 export async function postAgentStudioMcpTest(req, res) {
-  const { url: urlRaw, transport, accessToken } = req.body || {};
+  const { url: urlRaw, transport, accessToken, refreshToken, catalogId, label } = req.body || {};
   const transportId = String(transport || 'http').toLowerCase();
   const urlString = String(urlRaw ?? '').trim();
+  let token = normalizeOAuthAccessToken(String(accessToken ?? ''));
+  const refresh = normalizeOAuthAccessToken(String(refreshToken ?? ''));
+  const catId = String(catalogId ?? '').trim().toLowerCase();
+  const displayName = googleMcpDisplayName(catId, label);
+  let tokenRefreshed = false;
 
   try {
     if (transportId === 'stdio') {
@@ -116,125 +47,106 @@ export async function postAgentStudioMcpTest(req, res) {
       return res.status(422).json({ ok: false, error: 'Enter a server URL.' });
     }
     const fetchUrl = normalizeMcpUrl(urlString);
-    /** @type {URL} */
-    let urlObj;
     try {
-      urlObj = new URL(fetchUrl);
+      const u = new URL(fetchUrl);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        return res.status(422).json({ ok: false, error: 'Only HTTP and HTTPS URLs can be tested.' });
+      }
     } catch {
       return res.status(422).json({ ok: false, error: 'URL must be valid (e.g. https://host/path).' });
     }
-    if (urlObj.protocol !== 'http:' && urlObj.protocol !== 'https:') {
-      return res.status(422).json({ ok: false, error: 'Only HTTP and HTTPS URLs can be tested.' });
+
+    const shapeErr = validateGoogleMcpCredentialShape(catId, fetchUrl, token, refresh);
+    if (shapeErr) {
+      return res.status(422).json({ ok: false, error: `${displayName}: ${shapeErr}` });
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
-    const headers = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-    };
-    const auth = bearerHeader(accessToken);
-    if (auth) headers.Authorization = auth;
-
-    /** @type {Response} */
-    let response;
-    try {
-      response = await fetch(fetchUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(INIT_RPC),
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
+    if (isGoogleOfficialMcpServer(fetchUrl, catId)) {
+      const resolved = await resolveGoogleAccessToken({ accessToken: token, refreshToken: refresh });
+      token = resolved.accessToken;
+      tokenRefreshed = resolved.refreshed === true;
     }
 
-    const ct = response.headers.get('content-type') || '';
-
-    if (ct.includes('text/event-stream')) {
-      await response.body?.cancel().catch(() => {});
-      return res.json({
-        ok: true,
-        detail: `Connection OK — MCP stream responded (HTTP ${response.status}).`,
-        status: response.status,
+    const connected = await mcpConnect({ url: fetchUrl, accessToken: token });
+    const listed = await mcpListTools({
+      url: fetchUrl,
+      accessToken: token,
+      sessionId: connected.sessionId,
+    });
+    const toolCount = Array.isArray(listed.tools) ? listed.tools.length : 0;
+    if (!toolCount) {
+      const scopeInspection = await inspectGoogleAccessToken(token);
+      const scopeDetail = formatGoogleScopeDiagnostics(scopeInspection, catId, { mcpConnected: false });
+      return res.status(422).json({
+        ok: false,
+        error: `${displayName}: Connected but no MCP tools returned. ${scopeDetail}`,
       });
     }
 
-    const text = await response.text().catch(() => '');
-    const trimmed = text.trim();
+    const scopeInspection = await inspectGoogleAccessToken(token);
+    const scopeDetail = formatGoogleScopeDiagnostics(scopeInspection, catId, { mcpConnected: true });
+    const refreshNote = tokenRefreshed ? ' Access token auto-refreshed from refresh token.' : '';
 
-    /** @type {unknown} */
-    let json;
-    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-      try {
-        json = JSON.parse(trimmed);
-      } catch {
-        json = null;
+    if (catId === 'google_drive' || catId === 'google_sheets') {
+      const driveProbe = await probeGoogleDriveApiAccess(token);
+      if (driveProbe.ok) {
+        return res.json({
+          ok: true,
+          detail: `Connected — ${toolCount} MCP tool(s). Drive API v3 access OK (automations use Drive API directly).${refreshNote} ${scopeDetail}`,
+          status: 200,
+          toolCount,
+          driveApiOk: true,
+          accessToken: token,
+          tokenRefreshed,
+        });
       }
-    }
-
-    if (json && typeof json === 'object' && json.error != null) {
-      const em =
-        typeof json.error === 'object' && json.error && json.error.message != null
-          ? String(json.error.message)
-          : typeof json.error === 'string'
-            ? json.error
-            : 'MCP reported an error.';
-      return res.status(422).json({ ok: false, error: `${em} (HTTP ${response.status}).` });
-    }
-
-    const rpcOk = Boolean(json && typeof json === 'object' && 'result' in json && json.result != null);
-
-    if (response.status === 401 || response.status === 403) {
       return res.status(422).json({
         ok: false,
-        error: response.status === 401 ? 'Unauthorized — credential missing or rejected.' : 'Forbidden — check scopes or credential.',
+        error: `${displayName}: MCP handshake OK but Drive API failed — ${driveProbe.detail}. ${scopeDetail} ${HOSTED_GOOGLE_MCP_PREVIEW_NOTE}`,
+        toolCount,
+        driveApiOk: false,
       });
     }
 
-    if (!response.ok && !rpcOk) {
-      return res.status(422).json({
-        ok: false,
-        error: mcpHandshakeError(response.status, trimmed, fetchUrl),
-      });
-    }
-
-    if (rpcOk && json.result && typeof json.result === 'object' && json.result.protocolVersion != null) {
+    if (catId === 'gmail') {
+      const gmailProbe = await probeGmailApiAccess(token);
+      const scopeAnalysis = analyzeGoogleMcpScopes(scopeInspection.scopes);
+      if (!gmailProbe.ok) {
+        return res.status(422).json({
+          ok: false,
+          error: `${displayName}: MCP handshake OK but Gmail API failed — ${gmailProbe.detail} ${scopeDetail}`,
+          toolCount,
+          gmailApiOk: false,
+        });
+      }
+      if (!scopeAnalysis.hasGmailSend) {
+        return res.status(422).json({
+          ok: false,
+          error: `${displayName}: Gmail API OK but gmail.send scope is missing (granted: ${scopeAnalysis.granted.join(', ') || 'none'}). Workflow email send will fail. Re-authorize in OAuth Playground with https://www.googleapis.com/auth/gmail.send (plus drive.file and spreadsheets for sheet logging). ${scopeDetail}`,
+          toolCount,
+          gmailApiOk: true,
+          gmailSendScopeOk: false,
+        });
+      }
       return res.json({
         ok: true,
-        detail: `Connected — MCP handshake OK (protocol ${String(json.result.protocolVersion)}).`,
-        status: response.status,
+        detail: `Connected — ${toolCount} MCP tool(s). ${gmailProbe.detail} gmail.send scope OK — email send should work.${refreshNote} ${scopeDetail}`,
+        status: 200,
+        toolCount,
+        gmailApiOk: true,
+        gmailSendScopeOk: true,
+        accessToken: token,
+        tokenRefreshed,
       });
     }
 
-    if (rpcOk) {
-      return res.json({
-        ok: true,
-        detail: 'Connected — MCP server accepted initialize.',
-        status: response.status,
-      });
-    }
-
-    if (response.ok && !trimmed) {
-      return res.json({
-        ok: true,
-        detail: `Connected — MCP endpoint responded with HTTP ${response.status} (no JSON body returned).`,
-        status: response.status,
-      });
-    }
-
-    if (response.ok && trimmed.startsWith('{')) {
-      return res.json({
-        ok: true,
-        detail: `Connection OK — server responded (HTTP ${response.status}); response was not standard JSON-RPC result.`,
-        status: response.status,
-      });
-    }
-
-    return res.status(422).json({
-      ok: false,
-      error: mcpUnexpectedResponseError(response.status, trimmed, urlString),
+    return res.json({
+      ok: true,
+      detail: `Connected — ${toolCount} MCP tool(s) available.${refreshNote} ${scopeDetail}`,
+      status: 200,
+      toolCount,
+      accessToken: token,
+      tokenRefreshed,
     });
   } catch (err) {
     if (String(err?.name || '') === 'AbortError') {
@@ -248,4 +160,15 @@ export async function postAgentStudioMcpTest(req, res) {
           : 'Connection test failed.';
     return res.status(422).json({ ok: false, error: msg });
   }
+}
+
+/** GET /api/agent-studio/mcp/google-oauth-status — whether refresh-token auto-exchange is configured. */
+export function getGoogleMcpOAuthStatus(_req, res) {
+  const cfg = getGoogleOAuthClientConfig();
+  return res.json({
+    ok: true,
+    configured: cfg.configured,
+    hasClientId: Boolean(cfg.clientId),
+    hasClientSecret: Boolean(cfg.clientSecret),
+  });
 }
