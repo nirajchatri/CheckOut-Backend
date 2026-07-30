@@ -40,6 +40,7 @@ import {
   parseWorkflowEmailsFromRunMessage,
   extractEmailFromRecord,
 } from './lib/workflowEmails.js';
+import { fetchOpenAiChatCompletions, openAiErrorMessage } from './lib/openAiFetch.js';
 
 const MAX_TOOL_ROUNDS = 30;
 
@@ -565,7 +566,7 @@ async function runOpenAiMcpAgentLoop({
       if (round === 0) payload.tool_choice = 'required';
     }
 
-    const r = await fetch(`${base}/v1/chat/completions`, {
+    const { response: r, json: j } = await fetchOpenAiChatCompletions(`${base}/v1/chat/completions`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${key}`,
@@ -573,9 +574,10 @@ async function runOpenAiMcpAgentLoop({
       },
       body: JSON.stringify(payload),
     });
-    const j = await r.json().catch(() => ({}));
     if (!r.ok) {
-      throw new Error(String(j?.error?.message || 'OpenAI model failed during MCP agent run.'));
+      throw new Error(
+        openAiErrorMessage(j, r.status, 'OpenAI model failed during MCP agent run.')
+      );
     }
 
     const choice = j?.choices?.[0]?.message;
