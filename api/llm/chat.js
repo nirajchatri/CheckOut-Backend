@@ -21,26 +21,42 @@ function normalizeImageAttachments(raw) {
   return out;
 }
 
-export const chatWithLlm = async (req, res) => {
-  const body = req.body ?? {};
-  const provider = String(body.provider ?? '').trim().toLowerCase();
-  const model = String(body.model ?? '').trim();
-  const incomingUserMessage = String(body.userMessage ?? '').trim();
-  const dataSourceName = String(body.dataSourceName ?? '').trim();
-  const basePrompt = String(body.basePrompt ?? '').trim();
-  const expectJson = Boolean(body.expectJson);
-  const systemPromptOverride = String(body.systemPrompt ?? '').trim();
-  const maxTokens = Number.isFinite(Number(body.maxTokens)) && Number(body.maxTokens) > 0
-    ? Math.min(Math.floor(Number(body.maxTokens)), 16384)
+/**
+ * Core LLM invocation shared by the HTTP handler and internal callers.
+ * Resolves provider config from LLM_Config, dispatches to the provider API,
+ * and returns { reply }. Throws on validation/config/provider errors; a
+ * validation failure carries a `status` property so HTTP callers can map it.
+ *
+ * @returns {Promise<{ reply: string }>}
+ */
+export const invokeLlmChat = async ({
+  provider: providerRaw = '',
+  model: modelRaw = '',
+  userMessage: userMessageRaw = '',
+  dataSourceName: dataSourceNameRaw = '',
+  basePrompt: basePromptRaw = '',
+  expectJson: expectJsonRaw = false,
+  systemPrompt: systemPromptRaw = '',
+  maxTokens: maxTokensRaw,
+  attachments: attachmentsRaw = [],
+} = {}) => {
+  const provider = String(providerRaw ?? '').trim().toLowerCase();
+  const model = String(modelRaw ?? '').trim();
+  const incomingUserMessage = String(userMessageRaw ?? '').trim();
+  const dataSourceName = String(dataSourceNameRaw ?? '').trim();
+  const basePrompt = String(basePromptRaw ?? '').trim();
+  const expectJson = Boolean(expectJsonRaw);
+  const systemPromptOverride = String(systemPromptRaw ?? '').trim();
+  const maxTokens = Number.isFinite(Number(maxTokensRaw)) && Number(maxTokensRaw) > 0
+    ? Math.min(Math.floor(Number(maxTokensRaw)), 16384)
     : 4096;
 
-  const attachments = normalizeImageAttachments(body.attachments);
+  const attachments = normalizeImageAttachments(attachmentsRaw);
 
   if (!provider || !model || (!incomingUserMessage && attachments.length === 0)) {
-    return res.status(400).json({
-      ok: false,
-      message: 'provider, model, and either userMessage or image attachments are required.',
-    });
+    const err = new Error('provider, model, and either userMessage or image attachments are required.');
+    err.status = 400;
+    throw err;
   }
 
   const userMessage =
@@ -69,7 +85,7 @@ export const chatWithLlm = async (req, res) => {
     ? `${contextNotes.join('\n')}\n\n${userContent}`
     : userContent;
 
-  try {
+  {
     let configuredModel = model;
     let configuredApiKey = '';
     let configuredBaseUrl = '';
@@ -130,7 +146,7 @@ export const chatWithLlm = async (req, res) => {
       if (!r.ok || !text) {
         throw new Error(j?.error?.message || 'Google model failed to generate response.');
       }
-      return res.json({ ok: true, reply: text });
+      return { reply: text };
     }
 
     if (provider === 'openai') {
@@ -174,7 +190,7 @@ export const chatWithLlm = async (req, res) => {
       if (!r.ok || !text) {
         throw new Error(j?.error?.message || 'OpenAI model failed to generate response.');
       }
-      return res.json({ ok: true, reply: text });
+      return { reply: text };
     }
 
     if (provider === 'anthropic') {
@@ -220,7 +236,7 @@ export const chatWithLlm = async (req, res) => {
       if (!r.ok || !text) {
         throw new Error(j?.error?.message || 'Anthropic model failed to generate response.');
       }
-      return res.json({ ok: true, reply: text });
+      return { reply: text };
     }
 
     if (provider === 'deepseek') {
@@ -265,13 +281,34 @@ export const chatWithLlm = async (req, res) => {
       if (!r.ok || !text) {
         throw new Error(j?.error?.message || 'DeepSeek model failed to generate response.');
       }
-      return res.json({ ok: true, reply: text });
+      return { reply: text };
     }
 
-    return res.status(400).json({ ok: false, message: `Unsupported provider: ${provider}` });
+    const unsupported = new Error(`Unsupported provider: ${provider}`);
+    unsupported.status = 400;
+    throw unsupported;
+  }
+};
+
+export const chatWithLlm = async (req, res) => {
+  const body = req.body ?? {};
+  try {
+    const payload = await invokeLlmChat({
+      provider: body.provider,
+      model: body.model,
+      userMessage: body.userMessage,
+      dataSourceName: body.dataSourceName,
+      basePrompt: body.basePrompt,
+      expectJson: body.expectJson,
+      systemPrompt: body.systemPrompt,
+      maxTokens: body.maxTokens,
+      attachments: body.attachments,
+    });
+    return res.json({ ok: true, reply: payload.reply });
   } catch (error) {
+    const status = Number.isInteger(error?.status) ? error.status : 500;
     const message = error instanceof Error ? error.message : 'Unable to generate LLM response.';
-    return res.status(500).json({ ok: false, message });
+    return res.status(status).json({ ok: false, message });
   }
 };
 
