@@ -10,23 +10,9 @@ import {
 } from './googleDriveRestClient.js';
 import { appendRowToSpreadsheet } from './googleSheetsRestClient.js';
 import { parseDisplayNameForEmail, extractEmailFromRecord, extractNameFromRecord } from './workflowEmails.js';
+import { buildXeroCodeIntroEmail } from './xerocodeIntroEmail.js';
 
 const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
-
-function buildIntroEmail(name, email) {
-  const greeting = name ? `Hello ${name},` : 'Hello,';
-  const mainParagraph = [
-    'Welcome! I wanted to introduce you to XeroCode.ai — an AI-powered platform for building automations, agents, and data workflows without heavy coding.',
-    'With XeroCode.ai you can connect APIs, Data Lists, MCP servers (Google Drive, Gmail, Sheets, Calendar), and LLM agents to automate repetitive work end to end.',
-    'We are glad to have you on board. If you have any questions, just reply to this email.',
-  ].join(' ');
-  const body = [greeting, '', mainParagraph, '', 'Best regards,', 'The XeroCode.ai Team'].join('\n');
-  return {
-    subject: 'Introduction to XeroCode.ai',
-    body,
-    to: email,
-  };
-}
 
 /** @param {string} token @param {string} email @param {string} folderId */
 async function ensureUserSpreadsheetInFolder(token, email, folderId) {
@@ -89,42 +75,35 @@ export async function runGmailIntroSheetLogBatch(opts) {
     };
   }
 
-  if (!folderName) {
-    return {
-      ok: true,
-      reply:
-        'Gmail + sheet logging requires a folder name in Agent Instructions (e.g. folder named "My Project Files"). The agent will use LLM + MCP when no folder is specified.',
-      toolTrace,
-      directAutomation: 'gmail_sheet_log',
-    };
+  /** @type {string | undefined} */
+  let folderId;
+  if (folderName) {
+    try {
+      const folder = await ensureDriveFolder(driveSheetsToken, folderName);
+      folderId = String(folder.id ?? '');
+      toolTrace.push({
+        server: 'Google Drive API',
+        tool: 'ensure folder',
+        ok: true,
+        preview: `Folder "${folderName}" (${folderId})`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        ok: true,
+        reply: `Could not open folder "${folderName}": ${msg}`,
+        toolTrace,
+        directAutomation: 'gmail_sheet_log',
+      };
+    }
   }
 
-  let folder;
-  try {
-    folder = await ensureDriveFolder(driveSheetsToken, folderName);
-    toolTrace.push({
-      server: 'Google Drive API',
-      tool: 'ensure folder',
-      ok: true,
-      preview: `Folder "${folderName}" (${folder.id})`,
-    });
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    return {
-      ok: true,
-      reply: `Could not open folder "${folderName}": ${msg}`,
-      toolTrace,
-      directAutomation: 'gmail_sheet_log',
-    };
-  }
-
-  const folderId = String(folder.id ?? '');
   let sent = 0;
   let logged = 0;
   let failed = 0;
 
   for (const { email, name: displayName } of targets) {
-    const mail = buildIntroEmail(displayName, email);
+    const mail = buildXeroCodeIntroEmail({ recipientName: displayName, recipientEmail: email });
     const sentAt = new Date().toISOString();
     let mailSent = false;
 
@@ -132,7 +111,9 @@ export async function runGmailIntroSheetLogBatch(opts) {
       const gmailResult = await sendEmailViaGmailApi(gmailToken, {
         to: mail.to,
         subject: mail.subject,
-        body: mail.body,
+        body: mail.bodyText,
+        htmlBody: mail.bodyHtml,
+        inlineAttachments: mail.inlineAttachments,
       });
       mailSent = true;
       sent++;
@@ -154,6 +135,13 @@ export async function runGmailIntroSheetLogBatch(opts) {
       summaryLines.push(`✗ ${email}: Gmail send failed — ${msg}`);
     }
 
+    if (!folderId) {
+      if (mailSent) {
+        summaryLines.push(`✓ ${email}: formatted intro email sent.`);
+      }
+      continue;
+    }
+
     try {
       const sheet = await ensureUserSpreadsheetInFolder(driveSheetsToken, email, folderId);
       if (!sheet?.id) {
@@ -171,7 +159,7 @@ export async function runGmailIntroSheetLogBatch(opts) {
       await appendRowToSpreadsheet(driveSheetsToken, String(sheet.id), [
         email,
         sentAt,
-        mail.body,
+        mail.bodyText,
       ]);
       logged++;
       toolTrace.push({
@@ -201,7 +189,9 @@ export async function runGmailIntroSheetLogBatch(opts) {
   return {
     ok: true,
     reply: [
-      `Gmail intro workflow: ${sent} sent, ${logged} logged to sheets, ${failed} failed (folder: "${folderName}", ${targets.length} record(s)).`,
+      folderName
+        ? `Gmail intro workflow: ${sent} sent, ${logged} logged to sheets, ${failed} failed (folder: "${folderName}", ${targets.length} record(s)).`
+        : `Gmail intro workflow: ${sent} sent, ${failed} failed (${targets.length} record(s), no Drive folder — sheet logging skipped).`,
       '',
       ...summaryLines,
     ].join('\n'),

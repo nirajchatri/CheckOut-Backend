@@ -790,7 +790,6 @@ async function tryRunDirectGoogleAutomation(opts) {
     const parsedFolder =
       gmailLogAuto?.folderName ??
       parseFolderNameFromInstructions(`${systemPrompt}\n${userMessage}`);
-    if (!parsedFolder) return null;
 
     return runGmailIntroSheetLogBatch({
       gmailToken: sendToken,

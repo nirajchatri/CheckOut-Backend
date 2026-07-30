@@ -88,14 +88,22 @@ function toBase64Url(str) {
 
 /**
  * @param {string} token
- * @param {{ to: string, subject: string, body: string, from?: string }} opts
+ * @param {{
+ *   to: string,
+ *   subject: string,
+ *   body: string,
+ *   htmlBody?: string,
+ *   from?: string,
+ *   inlineAttachments?: Array<{ cid: string, filename: string, mimeType: string, contentBase64: string }>
+ * }} opts
  */
-export async function sendEmailViaGmailApi(token, { to, subject, body, from }) {
+export async function sendEmailViaGmailApi(token, { to, subject, body, htmlBody, from, inlineAttachments }) {
   const toAddr = String(to ?? '').trim();
   if (!toAddr) throw new Error('Recipient email (to) is required.');
-  const subj = String(subject ?? '').trim() || 'Introduction to XeroCode.ai';
+  const subj = String(subject ?? '').trim() || 'Welcome to XeroCode.ai, Your AI Platform for Agents, Apps & Automations';
   const textBody = String(body ?? '').trim();
-  if (!textBody) throw new Error('Email body is required.');
+  const html = String(htmlBody ?? '').trim();
+  if (!textBody && !html) throw new Error('Email body is required.');
 
   let fromAddr = String(from ?? '').trim();
   if (!fromAddr) {
@@ -107,14 +115,76 @@ export async function sendEmailViaGmailApi(token, { to, subject, body, from }) {
     }
   }
 
+  const plainPart = textBody || html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const inline = Array.isArray(inlineAttachments)
+    ? inlineAttachments.filter((a) => a?.cid && a?.contentBase64)
+    : [];
+
+  let mimeBody;
+  let topContentType;
+
+  if (html && inline.length) {
+    const altBoundary = `alt_${Date.now().toString(36)}`;
+    const relBoundary = `rel_${Date.now().toString(36)}`;
+    const relatedParts = [
+      `--${relBoundary}`,
+      'Content-Type: text/html; charset=utf-8',
+      'Content-Transfer-Encoding: 7bit',
+      '',
+      html,
+      ...inline.flatMap((asset) => [
+        `--${relBoundary}`,
+        `Content-Type: ${asset.mimeType || 'image/png'}; name="${asset.filename || 'logo.png'}"`,
+        'Content-Transfer-Encoding: base64',
+        `Content-ID: <${asset.cid}>`,
+        `Content-Disposition: inline; filename="${asset.filename || 'logo.png'}"`,
+        '',
+        asset.contentBase64,
+      ]),
+      `--${relBoundary}--`,
+    ];
+    mimeBody = [
+      `--${altBoundary}`,
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: 7bit',
+      '',
+      plainPart,
+      `--${altBoundary}`,
+      `Content-Type: multipart/related; boundary="${relBoundary}"`,
+      '',
+      ...relatedParts,
+      `--${altBoundary}--`,
+    ].join('\r\n');
+    topContentType = `multipart/alternative; boundary="${altBoundary}"`;
+  } else if (html) {
+    const boundary = `xerocode_${Date.now().toString(36)}`;
+    mimeBody = [
+      `--${boundary}`,
+      'Content-Type: text/plain; charset=utf-8',
+      'Content-Transfer-Encoding: 7bit',
+      '',
+      plainPart,
+      `--${boundary}`,
+      'Content-Type: text/html; charset=utf-8',
+      'Content-Transfer-Encoding: 7bit',
+      '',
+      html,
+      `--${boundary}--`,
+    ].join('\r\n');
+    topContentType = `multipart/alternative; boundary="${boundary}"`;
+  } else {
+    mimeBody = plainPart;
+    topContentType = 'text/plain; charset=utf-8';
+  }
+
   const lines = [
     fromAddr ? `From: ${fromAddr}` : null,
     `To: ${toAddr}`,
     `Subject: ${subj}`,
-    'Content-Type: text/plain; charset=utf-8',
     'MIME-Version: 1.0',
+    `Content-Type: ${topContentType}`,
     '',
-    textBody,
+    mimeBody,
   ].filter((l) => l != null);
 
   const raw = toBase64Url(lines.join('\r\n'));
@@ -135,12 +205,13 @@ export async function executeGmailToolViaRestFallback(token, toolName, args) {
     String(a.to ?? a.recipient ?? a.email ?? a.destination ?? '').trim() ||
     (Array.isArray(a.to) ? String(a.to[0] ?? '').trim() : '');
   const subject = String(a.subject ?? a.title ?? '').trim();
-  const body = String(a.body ?? a.message ?? a.text ?? a.content ?? a.html ?? '').trim();
+  const body = String(a.body ?? a.message ?? a.text ?? a.content ?? '').trim();
+  const htmlBody = String(a.html ?? a.htmlBody ?? '').trim();
 
   if (!to) throw new Error('Gmail send requires to/recipient/email in tool arguments.');
-  if (!body) throw new Error('Gmail send requires body/message/text in tool arguments.');
+  if (!body && !htmlBody) throw new Error('Gmail send requires body/message/text or html in tool arguments.');
 
-  const sent = await sendEmailViaGmailApi(token, { to, subject, body });
+  const sent = await sendEmailViaGmailApi(token, { to, subject, body, htmlBody: htmlBody || undefined });
   return JSON.stringify(
     {
       viaGmailApi: true,
