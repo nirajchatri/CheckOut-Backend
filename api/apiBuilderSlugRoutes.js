@@ -9,6 +9,7 @@ export const RESERVED_BLUEPRINT_SLUGS = new Set([
   'profile',
   'apps',
   'dashboards',
+  'agents',
   'connections',
   'public',
   'auth',
@@ -24,6 +25,13 @@ export const RESERVED_BLUEPRINT_SLUGS = new Set([
   'test',
   'list',
   'forgot-password',
+  'tenant',
+  'platform',
+  'workspace',
+  'notifications',
+  'marketplace',
+  'website',
+  'agent-studio',
 ]);
 
 export const isBlueprintSlugShape = (s) => /^[a-z0-9][a-z0-9-]*$/i.test(String(s || '').trim());
