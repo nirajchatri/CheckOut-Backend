@@ -4,7 +4,9 @@ import {
   getSmtpConfig,
   sendOtpEmail,
   sendPasswordChangedEmail,
+  sendSignupMobileVerificationOtp,
   sendSignupWelcomeEmail,
+  formatSmtpSendError,
 } from '../lib/smtpMail.js';
 import { assertTenantAllowsLogin, isTenantLoginBlockedError } from '../lib/tenantLoginAccess.js';
 import { resolveTenantNameFromEmail } from '../lib/tenantNameFromEmail.js';
@@ -33,6 +35,17 @@ const normalizeAuthResponseUser = (row, authProvider = 'local') => ({
 });
 
 const generateNumericOtp = () => String(Math.floor(100000 + Math.random() * 900000));
+
+const isProductionEnv = () =>
+  String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
+
+const normalizeMobileNumber = (value) => {
+  const raw = String(value ?? '').trim();
+  if (!raw) return null;
+  const digits = raw.replace(/\D/g, '');
+  if (digits.length < 10 || digits.length > 15) return null;
+  return raw.startsWith('+') ? `+${digits}` : digits;
+};
 
 const notifyPasswordChanged = async (pool, registeredEmail) => {
   const smtp = getSmtpConfig();
@@ -121,6 +134,10 @@ export const ensureSqlServerAuthTables = async (pool) => {
       ALTER TABLE dbo.user_profile ADD address NVARCHAR(500) NULL;
   `);
   await pool.request().query(`
+    IF OBJECT_ID(N'dbo.user_profile', N'U') IS NOT NULL AND COL_LENGTH('dbo.user_profile', 'account_status') IS NULL
+      ALTER TABLE dbo.user_profile ADD account_status NVARCHAR(16) NOT NULL CONSTRAINT DF_user_profile_account_status DEFAULT 'active';
+  `);
+  await pool.request().query(`
     IF OBJECT_ID(N'dbo.tenants', N'U') IS NOT NULL AND COL_LENGTH('dbo.tenants', 'company_name') IS NULL
       ALTER TABLE dbo.tenants ADD company_name NVARCHAR(255) NULL;
   `);
@@ -159,6 +176,22 @@ export const ensureSqlServerAuthTables = async (pool) => {
     BEGIN
       ALTER TABLE dbo.password_reset_otp
       ADD CONSTRAINT DF_password_reset_otp_created_at DEFAULT SYSDATETIME() FOR created_at;
+    END
+  `);
+
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.signup_verification_otp', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.signup_verification_otp (
+        id INT IDENTITY(1,1) PRIMARY KEY,
+        email NVARCHAR(255) NOT NULL,
+        phone NVARCHAR(80) NOT NULL,
+        otp_code NVARCHAR(10) NOT NULL,
+        expires_at DATETIME2 NOT NULL,
+        used BIT NOT NULL DEFAULT 0,
+        created_at DATETIME2 NOT NULL DEFAULT SYSDATETIME()
+      );
+      CREATE INDEX idx_signup_verification_email ON dbo.signup_verification_otp(email);
     END
   `);
 };
@@ -205,6 +238,18 @@ const insertPasswordResetOtp = async (pool, email, otpCode) => {
     .input('otp', sql.NVarChar, otpCode).query(`
       INSERT INTO dbo.password_reset_otp (id, email, otp_code, expires_at, used, created_at)
       VALUES (@id, @email, @otp, DATEADD(MINUTE, 10, SYSDATETIME()), 0, SYSDATETIME())
+    `);
+};
+
+const insertSignupVerificationOtp = async (pool, email, phone, otpCode) => {
+  await pool
+    .request()
+    .input('email', sql.NVarChar, email)
+    .input('phone', sql.NVarChar, phone)
+    .input('otp', sql.NVarChar, otpCode)
+    .query(`
+      INSERT INTO dbo.signup_verification_otp (email, phone, otp_code, expires_at, used, created_at)
+      VALUES (@email, @phone, @otp, DATEADD(MINUTE, 10, SYSDATETIME()), 0, SYSDATETIME())
     `);
 };
 
@@ -284,12 +329,95 @@ export const getOrCreateUserAndTenantByEmail = async (emailRaw, fullNameRaw) => 
   }
 };
 
+export const requestSignupVerificationOtp = async (req, res) => {
+  const email = String(req.body?.email ?? '').trim().toLowerCase();
+  const mobile = normalizeMobileNumber(req.body?.mobile ?? req.body?.phone ?? '');
+  if (!email) return res.status(400).json({ ok: false, message: 'Email is required.' });
+  if (!mobile) {
+    return res.status(400).json({
+      ok: false,
+      message: 'A valid mobile number is required (10–15 digits).',
+    });
+  }
+
+  const isProduction = isProductionEnv();
+  const smtp = getSmtpConfig();
+  let pool;
+  try {
+    pool = await connectToControlSqlServer();
+    await ensureSqlServerAuthTables(pool);
+
+    const existing = await pool.request().input('email', sql.NVarChar, email).query(`
+      SELECT TOP 1 id FROM dbo.user_profile WHERE email = @email
+    `);
+    if (existing.recordset?.length) {
+      return res.status(409).json({ ok: false, message: 'An account with this email already exists. Please login.' });
+    }
+
+    const phoneInUse = await pool.request().input('phone', sql.NVarChar, mobile).query(`
+      SELECT TOP 1 id FROM dbo.user_profile WHERE phone = @phone
+    `);
+    if (phoneInUse.recordset?.length) {
+      return res.status(409).json({ ok: false, message: 'This mobile number is already registered.' });
+    }
+
+    if (isProduction && !smtp.isConfigured) {
+      return res.status(503).json({
+        ok: false,
+        message: 'Signup verification email is not configured on the API server. Set SMTP_PASS (or GMAIL_APP_PASSWORD).',
+      });
+    }
+
+    const otpCode = generateNumericOtp();
+    await insertSignupVerificationOtp(pool, email, mobile, otpCode);
+
+    if (!smtp.isConfigured) {
+      return res.json({
+        ok: true,
+        message: 'Verification code generated for development. Email delivery is not configured.',
+        otp: otpCode,
+      });
+    }
+
+    try {
+      await sendSignupMobileVerificationOtp({ toEmail: email, mobile, otpCode, smtp });
+      return res.json({
+        ok: true,
+        message: 'Verification code sent to your email. Enter it below to verify your mobile number.',
+      });
+    } catch (mailErr) {
+      if (isProduction) throw mailErr;
+      return res.json({
+        ok: true,
+        otp: otpCode,
+        emailDeliveryFailed: true,
+        message: `Email could not be sent (${formatSmtpSendError(mailErr)}). Use the development code below.`,
+      });
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to send verification code.';
+    const status = /smtp|mail|email/i.test(message) ? 503 : 500;
+    return res.status(status).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
 export const signupUser = async (req, res) => {
   const fullName = String(req.body?.fullName ?? '').trim();
   const email = String(req.body?.email ?? '').trim().toLowerCase();
   const password = String(req.body?.password ?? '');
+  const mobile = normalizeMobileNumber(req.body?.mobile ?? req.body?.phone ?? '');
+  const otp = String(req.body?.otp ?? req.body?.verificationCode ?? '').trim();
   if (!fullName) return res.status(400).json({ ok: false, message: 'Name is required.' });
   if (!email) return res.status(400).json({ ok: false, message: 'Email is required.' });
+  if (!mobile) {
+    return res.status(400).json({
+      ok: false,
+      message: 'A valid mobile number is required (10–15 digits).',
+    });
+  }
+  if (!otp) return res.status(400).json({ ok: false, message: 'Email verification code is required.' });
   if (password.length < 6) return res.status(400).json({ ok: false, message: 'Password must be at least 6 characters.' });
 
   let pool;
@@ -304,6 +432,31 @@ export const signupUser = async (req, res) => {
       return res.status(409).json({ ok: false, message: 'User already exists. Please login.' });
     }
 
+    const phoneInUse = await pool.request().input('phone', sql.NVarChar, mobile).query(`
+      SELECT TOP 1 id FROM dbo.user_profile WHERE phone = @phone
+    `);
+    if (phoneInUse.recordset?.length) {
+      return res.status(409).json({ ok: false, message: 'This mobile number is already registered.' });
+    }
+
+    const otpRows = await pool
+      .request()
+      .input('email', sql.NVarChar, email)
+      .input('phone', sql.NVarChar, mobile)
+      .input('otp', sql.NVarChar, otp)
+      .query(`
+        SELECT TOP 1 id
+        FROM dbo.signup_verification_otp
+        WHERE email = @email AND phone = @phone AND otp_code = @otp AND used = 0 AND expires_at >= SYSDATETIME()
+        ORDER BY id DESC
+      `);
+    if (!otpRows.recordset?.length) {
+      return res.status(400).json({
+        ok: false,
+        message: 'Invalid or expired verification code. Request a new code from your email.',
+      });
+    }
+
     const id = await nextUserId(pool);
     const passwordHash = hashPassword(password);
     await pool
@@ -311,10 +464,15 @@ export const signupUser = async (req, res) => {
       .input('id', sql.Int, id)
       .input('fullName', sql.NVarChar, fullName)
       .input('email', sql.NVarChar, email)
-      .input('passwordHash', sql.NVarChar, passwordHash).query(`
-        INSERT INTO dbo.user_profile (id, full_name, email, password_hash, created_at, updated_at)
-        VALUES (@id, @fullName, @email, @passwordHash, SYSDATETIME(), SYSDATETIME())
+      .input('phone', sql.NVarChar, mobile)
+      .input('passwordHash', sql.NVarChar, passwordHash)
+      .query(`
+        INSERT INTO dbo.user_profile (id, full_name, email, phone, password_hash, created_at, updated_at)
+        VALUES (@id, @fullName, @email, @phone, @passwordHash, SYSDATETIME(), SYSDATETIME())
       `);
+    await pool.request().input('otpId', sql.Int, Number(otpRows.recordset[0].id)).query(`
+      UPDATE dbo.signup_verification_otp SET used = 1 WHERE id = @otpId
+    `);
     await getOrCreateUserAndTenantByEmail(email, fullName);
 
     const smtp = getSmtpConfig();
@@ -342,6 +500,15 @@ export const signupUser = async (req, res) => {
   }
 };
 
+const assertUserAccountActive = (row) => {
+  const status = String(row?.account_status || 'active').trim().toLowerCase();
+  if (status === 'disabled') {
+    const err = new Error('This account has been disabled. Contact your workspace admin.');
+    err.code = 'USER_ACCOUNT_DISABLED';
+    throw err;
+  }
+};
+
 export const loginUser = async (req, res) => {
   const email = String(req.body?.email ?? '').trim().toLowerCase();
   const password = String(req.body?.password ?? '');
@@ -352,7 +519,7 @@ export const loginUser = async (req, res) => {
     pool = await connectToControlSqlServer();
     await ensureSqlServerAuthTables(pool);
     const result = await pool.request().input('email', sql.NVarChar, email).query(`
-      SELECT TOP 1 id, full_name, email, password_hash, avatar_url
+      SELECT TOP 1 id, full_name, email, password_hash, avatar_url, account_status
       FROM dbo.user_profile
       WHERE email = @email
     `);
@@ -360,9 +527,13 @@ export const loginUser = async (req, res) => {
     if (!row || !row.password_hash || !verifyPassword(password, row.password_hash)) {
       return res.status(401).json({ ok: false, message: 'Invalid email or password.' });
     }
+    assertUserAccountActive(row);
     await getOrCreateUserAndTenantByEmail(email, row.full_name || email);
     return res.json({ ok: true, message: 'Login successful.', user: normalizeAuthResponseUser(row, 'local') });
   } catch (error) {
+    if (error?.code === 'USER_ACCOUNT_DISABLED') {
+      return res.status(403).json({ ok: false, message: error.message });
+    }
     if (isTenantLoginBlockedError(error)) {
       return res.status(403).json({ ok: false, message: error.message });
     }
@@ -408,12 +579,16 @@ export const loginWithGoogle = async (req, res) => {
         `);
     }
     const rowRes = await pool.request().input('email', sql.NVarChar, email).query(`
-      SELECT TOP 1 id, full_name, email, avatar_url FROM dbo.user_profile WHERE email = @email
+      SELECT TOP 1 id, full_name, email, avatar_url, account_status FROM dbo.user_profile WHERE email = @email
     `);
     const row = rowRes.recordset?.[0] || null;
+    assertUserAccountActive(row);
     await getOrCreateUserAndTenantByEmail(email, row?.full_name || fullName || email);
     return res.json({ ok: true, message: 'Google login successful.', user: normalizeAuthResponseUser(row, 'google') });
   } catch (error) {
+    if (error?.code === 'USER_ACCOUNT_DISABLED') {
+      return res.status(403).json({ ok: false, message: error.message });
+    }
     if (isTenantLoginBlockedError(error)) {
       return res.status(403).json({ ok: false, message: error.message });
     }
@@ -488,12 +663,16 @@ export const loginWithGithub = async (req, res) => {
         `);
     }
     const rowRes = await pool.request().input('email', sql.NVarChar, email).query(`
-      SELECT TOP 1 id, full_name, email, avatar_url FROM dbo.user_profile WHERE email = @email
+      SELECT TOP 1 id, full_name, email, avatar_url, account_status FROM dbo.user_profile WHERE email = @email
     `);
     const row = rowRes.recordset?.[0] || null;
+    assertUserAccountActive(row);
     await getOrCreateUserAndTenantByEmail(email, row?.full_name || fullName || email);
     return res.json({ ok: true, message: 'GitHub login successful.', user: normalizeAuthResponseUser(row, 'github') });
   } catch (error) {
+    if (error?.code === 'USER_ACCOUNT_DISABLED') {
+      return res.status(403).json({ ok: false, message: error.message });
+    }
     if (isTenantLoginBlockedError(error)) {
       return res.status(403).json({ ok: false, message: error.message });
     }
@@ -508,7 +687,7 @@ export const requestPasswordResetOtp = async (req, res) => {
   const email = String(req.body?.email ?? '').trim().toLowerCase();
   if (!email) return res.status(400).json({ ok: false, message: 'Email is required.' });
 
-  const isProduction = String(process.env.NODE_ENV || '').trim().toLowerCase() === 'production';
+  const isProduction = isProductionEnv();
   const smtp = getSmtpConfig();
   let pool;
   try {
@@ -541,8 +720,18 @@ export const requestPasswordResetOtp = async (req, res) => {
       });
     }
 
-    await sendOtpEmail({ toEmail: registeredEmail, otpCode, smtp });
-    return res.json({ ok: true, message: 'OTP sent to your registered email. It is valid for 10 minutes.' });
+    try {
+      await sendOtpEmail({ toEmail: registeredEmail, otpCode, smtp });
+      return res.json({ ok: true, message: 'OTP sent to your registered email. It is valid for 10 minutes.' });
+    } catch (mailErr) {
+      if (isProduction) throw mailErr;
+      return res.json({
+        ok: true,
+        otp: otpCode,
+        emailDeliveryFailed: true,
+        message: `Email could not be sent (${formatSmtpSendError(mailErr)}). Use the development code below.`,
+      });
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to generate OTP.';
     const status = /smtp|mail|email/i.test(message) ? 503 : 500;

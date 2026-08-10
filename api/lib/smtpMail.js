@@ -19,7 +19,10 @@ export const getSmtpConfig = (env = process.env) => {
   const port = Number(env.SMTP_PORT || 465) || 465;
   const secure = String(env.SMTP_SECURE || '').trim() === 'true' || port === 465;
   const user = String(env.SMTP_USER || 'xerocode.ai@gmail.com').trim();
-  const pass = String(env.SMTP_PASS || env.GMAIL_APP_PASSWORD || '').trim();
+  // Gmail app passwords are often pasted with spaces — strip them for SMTP auth.
+  const pass = String(env.SMTP_PASS || env.GMAIL_APP_PASSWORD || '')
+    .trim()
+    .replace(/\s+/g, '');
   const from = String(env.SMTP_FROM || user).trim();
   return { host, port, secure, user, pass, from, isConfigured: Boolean(pass) };
 };
@@ -131,6 +134,39 @@ export async function sendOtpEmail({ toEmail, otpCode, smtp = getSmtpConfig() })
     html: `<p>Your OTP is <strong>${escapeHtml(code)}</strong>.</p><p>It is valid for 10 minutes.</p>`,
     smtp,
   });
+}
+
+export async function sendSignupMobileVerificationOtp({
+  toEmail,
+  mobile,
+  otpCode,
+  smtp = getSmtpConfig(),
+}) {
+  const code = String(otpCode ?? '').trim();
+  const phone = String(mobile ?? '').trim();
+  const subject = 'Verify your mobile number for XeroCode.ai signup';
+  const text = [
+    'Use this verification code to confirm your mobile number and complete signup on XeroCode.ai:',
+    '',
+    `Verification code: ${code}`,
+    `Mobile number: ${phone}`,
+    '',
+    'This code is valid for 10 minutes.',
+    '',
+    'If you did not request this, you can ignore this email.',
+  ].join('\n');
+  const html = `
+    <div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.55;color:#0f172a;max-width:560px;">
+      <p>Enter this verification code to confirm your mobile number and complete signup on <strong>XeroCode.ai</strong>.</p>
+      <p style="margin:20px 0;padding:16px 18px;border:1px solid #e2e8f0;border-radius:12px;background:#f8fafc;text-align:center;">
+        <span style="display:block;font-size:13px;color:#64748b;margin-bottom:8px;">Verification code</span>
+        <strong style="font-size:28px;letter-spacing:0.2em;">${escapeHtml(code)}</strong>
+      </p>
+      <p><strong>Mobile number:</strong> ${escapeHtml(phone)}</p>
+      <p style="font-size:13px;color:#64748b;">This code is valid for 10 minutes.</p>
+    </div>
+  `;
+  await sendMail({ to: toEmail, subject, text, html, smtp });
 }
 
 export async function sendSignupWelcomeEmail({

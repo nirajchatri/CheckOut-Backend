@@ -71,6 +71,10 @@ export const ensureTenantUserManagementTables = async (pool) => {
       ALTER TABLE dbo.tenants ADD status_updated_by_email NVARCHAR(255) NULL;
   `);
   await pool.request().query(`
+    IF OBJECT_ID(N'dbo.user_profile', N'U') IS NOT NULL AND COL_LENGTH('dbo.user_profile', 'account_status') IS NULL
+      ALTER TABLE dbo.user_profile ADD account_status NVARCHAR(16) NOT NULL CONSTRAINT DF_user_profile_account_status DEFAULT 'active';
+  `);
+  await pool.request().query(`
     IF OBJECT_ID(N'dbo.user_project_grants', N'U') IS NULL
     BEGIN
       CREATE TABLE dbo.user_project_grants (
@@ -170,12 +174,14 @@ async function resolveAdminTargetMember(pool, ctx, targetUserId) {
 }
 
 function mapUserRow(row) {
+  const accountStatusRaw = String(row.account_status || 'active').trim().toLowerCase();
   return {
     id: Number(row.id),
     fullName: String(row.full_name || ''),
     email: String(row.email || ''),
     phone: String(row.phone || ''),
     isTenantAdmin: Boolean(row.is_tenant_admin),
+    accountStatus: accountStatusRaw === 'disabled' ? 'disabled' : 'active',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     tenantId: row.tenant_id != null ? Number(row.tenant_id) : undefined,
@@ -191,8 +197,8 @@ export const listTenantUsers = async (req, res) => {
   try {
     const result = ctx.isPlatformSuperAdmin
       ? await pool.request().query(`
-          SELECT u.id, u.full_name, u.email, u.phone, u.is_tenant_admin, u.created_at, u.updated_at,
-                 u.tenant_id, t.name AS tenant_name
+          SELECT u.id, u.full_name, u.email, u.phone, u.is_tenant_admin, u.account_status,
+                 u.created_at, u.updated_at, u.tenant_id, t.name AS tenant_name
           FROM dbo.user_profile u
           LEFT JOIN dbo.tenants t ON t.id = u.tenant_id
           ORDER BY t.name ASC, u.is_tenant_admin DESC, u.full_name ASC
@@ -201,7 +207,7 @@ export const listTenantUsers = async (req, res) => {
           .request()
           .input('tid', sql.Int, Number(ctx.tenantId))
           .query(`
-            SELECT id, full_name, email, phone, is_tenant_admin, created_at, updated_at, tenant_id
+            SELECT id, full_name, email, phone, is_tenant_admin, account_status, created_at, updated_at, tenant_id
             FROM dbo.user_profile
             WHERE tenant_id = @tid
             ORDER BY is_tenant_admin DESC, full_name ASC
@@ -688,6 +694,17 @@ export const getTenantUser = async (req, res) => {
 };
 
 
+async function assertCanRemoveAdmin(pool, ctx, targetTid, targetUserId, isTargetAdmin, actionLabel) {
+  if (Number(ctx.userId) === targetUserId) {
+    return `You cannot ${actionLabel} your own account.`;
+  }
+  if (!isTargetAdmin) return null;
+  if (!ctx.isPlatformSuperAdmin) {
+    return 'Only the platform super-admin can remove or disable tenant admin accounts.';
+  }
+  return null;
+}
+
 /** PUT /api/tenant/users/:userId — update workspace member profile */
 export const updateTenantUser = async (req, res) => {
   const gate = await requireTenantAdminContext(req, res);
@@ -704,6 +721,9 @@ export const updateTenantUser = async (req, res) => {
   const password = String(req.body?.password ?? '');
   const roleRaw = String(req.body?.role ?? '').trim().toLowerCase();
   const roleProvided = req.body?.role != null || req.body?.isTenantAdmin != null;
+  const statusRaw = String(req.body?.accountStatus ?? req.body?.account_status ?? '').trim().toLowerCase();
+  const statusProvided = req.body?.accountStatus != null || req.body?.account_status != null;
+  const accountStatus = statusRaw === 'disabled' ? 'disabled' : 'active';
   if (!fullName) return res.status(400).json({ ok: false, message: 'Full name is required.' });
   if (!email) return res.status(400).json({ ok: false, message: 'Email is required.' });
   if (password && password.length < 6) {
@@ -720,7 +740,7 @@ export const updateTenantUser = async (req, res) => {
       .input('tid', sql.Int, targetTid)
       .input('uid', sql.Int, targetUserId)
       .query(`
-        SELECT TOP 1 id, email, is_tenant_admin FROM dbo.user_profile
+        SELECT TOP 1 id, email, is_tenant_admin, account_status FROM dbo.user_profile
         WHERE tenant_id = @tid AND id = @uid
       `);
     const row = member.recordset?.[0];
@@ -750,6 +770,27 @@ export const updateTenantUser = async (req, res) => {
         return res.status(400).json({ ok: false, message: 'Cannot demote the last workspace admin.' });
       }
     }
+    if (statusProvided && accountStatus === 'disabled') {
+      if (Number(ctx.userId) === targetUserId) {
+        return res.status(400).json({ ok: false, message: 'You cannot disable your own account.' });
+      }
+      const blockMsg = await assertCanRemoveAdmin(
+        pool,
+        ctx,
+        targetTid,
+        targetUserId,
+        Boolean(row.is_tenant_admin),
+        'disable'
+      );
+      if (blockMsg) {
+        return res.status(400).json({ ok: false, message: blockMsg });
+      }
+    }
+    const nextAccountStatus = statusProvided
+      ? accountStatus
+      : String(row.account_status || 'active').trim().toLowerCase() === 'disabled'
+        ? 'disabled'
+        : 'active';
     const reqUpdate = pool
       .request()
       .input('uid', sql.Int, targetUserId)
@@ -757,7 +798,8 @@ export const updateTenantUser = async (req, res) => {
       .input('fullName', sql.NVarChar, fullName)
       .input('email', sql.NVarChar, email)
       .input('phone', sql.NVarChar, phone || null)
-      .input('isAdmin', sql.Bit, isTenantAdminFlag ? 1 : 0);
+      .input('isAdmin', sql.Bit, isTenantAdminFlag ? 1 : 0)
+      .input('accountStatus', sql.NVarChar, nextAccountStatus);
     if (password) {
       const passwordHash = hashPassword(password);
       await reqUpdate
@@ -765,13 +807,14 @@ export const updateTenantUser = async (req, res) => {
         .query(`
           UPDATE dbo.user_profile
           SET full_name = @fullName, email = @email, phone = @phone, password_hash = @passwordHash,
-              is_tenant_admin = @isAdmin, updated_at = SYSDATETIME()
+              is_tenant_admin = @isAdmin, account_status = @accountStatus, updated_at = SYSDATETIME()
           WHERE id = @uid AND tenant_id = @tid
         `);
     } else {
       await reqUpdate.query(`
         UPDATE dbo.user_profile
-        SET full_name = @fullName, email = @email, phone = @phone, is_tenant_admin = @isAdmin, updated_at = SYSDATETIME()
+        SET full_name = @fullName, email = @email, phone = @phone, is_tenant_admin = @isAdmin,
+            account_status = @accountStatus, updated_at = SYSDATETIME()
         WHERE id = @uid AND tenant_id = @tid
       `);
     }
@@ -783,6 +826,7 @@ export const updateTenantUser = async (req, res) => {
         email,
         phone,
         isTenantAdmin: isTenantAdminFlag,
+        accountStatus: nextAccountStatus,
       },
     });
   } catch (error) {
@@ -826,8 +870,19 @@ export const deleteTenantUser = async (req, res) => {
     if (!row) {
       return res.status(404).json({ ok: false, message: 'User not found in this workspace.' });
     }
-    if (Boolean(row.is_tenant_admin)) {
+    if (Boolean(row.is_tenant_admin) && !ctx.isPlatformSuperAdmin) {
       return res.status(400).json({ ok: false, message: 'Tenant admin accounts cannot be deleted.' });
+    }
+    const blockMsg = await assertCanRemoveAdmin(
+      pool,
+      ctx,
+      targetTid,
+      targetUserId,
+      Boolean(row.is_tenant_admin),
+      'delete'
+    );
+    if (blockMsg) {
+      return res.status(400).json({ ok: false, message: blockMsg });
     }
     await pool
       .request()
@@ -842,6 +897,73 @@ export const deleteTenantUser = async (req, res) => {
     return res.json({ ok: true, deleted: targetUserId });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to delete user.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+
+/** PATCH /api/tenant/users/:userId/status — disable or re-enable a workspace member */
+export const updateTenantUserStatus = async (req, res) => {
+  const gate = await requireTenantAdminContext(req, res);
+  if (!gate) return;
+  const { ctx, pool } = gate;
+  const targetUserId = Number(req.params?.userId);
+  if (!Number.isFinite(targetUserId) || targetUserId <= 0) {
+    await closeControlSqlServer(pool);
+    return res.status(400).json({ ok: false, message: 'Invalid user id.' });
+  }
+  const statusRaw = String(req.body?.status ?? req.body?.accountStatus ?? '').trim().toLowerCase();
+  const accountStatus = statusRaw === 'disabled' ? 'disabled' : 'active';
+  if (Number(ctx.userId) === targetUserId && accountStatus === 'disabled') {
+    await closeControlSqlServer(pool);
+    return res.status(400).json({ ok: false, message: 'You cannot disable your own account.' });
+  }
+  try {
+    const memberScope = await resolveAdminTargetMember(pool, ctx, targetUserId);
+    if (!memberScope) {
+      return res.status(404).json({ ok: false, message: 'User not found.' });
+    }
+    const targetTid = memberScope.tenantId;
+    const member = await pool
+      .request()
+      .input('tid', sql.Int, targetTid)
+      .input('uid', sql.Int, targetUserId)
+      .query(`
+        SELECT TOP 1 id, is_tenant_admin FROM dbo.user_profile
+        WHERE tenant_id = @tid AND id = @uid
+      `);
+    const row = member.recordset?.[0];
+    if (!row) {
+      return res.status(404).json({ ok: false, message: 'User not found in this workspace.' });
+    }
+    if (accountStatus === 'disabled') {
+      const blockMsg = await assertCanRemoveAdmin(
+        pool,
+        ctx,
+        targetTid,
+        targetUserId,
+        Boolean(row.is_tenant_admin),
+        'disable'
+      );
+      if (blockMsg) {
+        return res.status(400).json({ ok: false, message: blockMsg });
+      }
+    }
+    await pool
+      .request()
+      .input('tid', sql.Int, targetTid)
+      .input('uid', sql.Int, targetUserId)
+      .input('accountStatus', sql.NVarChar, accountStatus)
+      .query(`
+        UPDATE dbo.user_profile
+        SET account_status = @accountStatus, updated_at = SYSDATETIME()
+        WHERE tenant_id = @tid AND id = @uid
+      `);
+    return res.json({ ok: true, userId: targetUserId, accountStatus });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to update user status.';
     return res.status(500).json({ ok: false, message });
   } finally {
     await closeControlSqlServer(pool);

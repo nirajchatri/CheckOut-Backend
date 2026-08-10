@@ -10,6 +10,7 @@ import {
   loginWithGoogle,
   changePassword,
   requestPasswordResetOtp,
+  requestSignupVerificationOtp,
   resetPasswordWithOtp,
   saveUserProfile,
   signupUser,
@@ -162,6 +163,7 @@ import {
   deletePlatformCustomer,
   saveTenantUserGrants,
   updateTenantUser,
+  updateTenantUserStatus,
 } from './tenantUserManagement.js';
 import { listPlatformPricing, savePlatformPricing } from './platformPricing.js';
 import { getStudioLandingHelp, saveStudioLandingHelp } from './studioLandingHelp.js';
@@ -172,6 +174,11 @@ import {
   submitPlatformUpgradeRequest,
 } from './platformPricingRequests.js';
 import { checkTenantCanCreate, getTenantPlanUsage } from './tenantPlanUsage.js';
+import {
+  getPublicWorkspaceBranding,
+  getTenantBusinessInfo,
+  saveTenantBusinessInfo,
+} from './tenantBusinessInfo.js';
 
 export const apiRouter = Router();
 
@@ -243,6 +250,7 @@ apiRouter.post('/agent-studio/agent/run', postAgentStudioAgentRun);
 
 apiRouter.get('/profile', getUserProfile);
 apiRouter.put('/profile', saveUserProfile);
+apiRouter.post('/auth/signup/request-otp', requestSignupVerificationOtp);
 apiRouter.post('/auth/signup', signupUser);
 apiRouter.post('/auth/login', loginUser);
 apiRouter.post('/auth/google', loginWithGoogle);
@@ -320,7 +328,10 @@ apiRouter.post('/workspace/helpdesk-tickets', saveHelpdeskTicketRecord);
 apiRouter.put('/workspace/helpdesk-tickets', syncHelpdeskTickets);
 
 /** Tenant user management — admins assign project view/edit access. */
+apiRouter.get('/public/workspace-branding', getPublicWorkspaceBranding);
 apiRouter.get('/tenant/me', getTenantMe);
+apiRouter.get('/tenant/business-info', getTenantBusinessInfo);
+apiRouter.put('/tenant/business-info', saveTenantBusinessInfo);
 apiRouter.get('/tenant/plan-usage/can-create', checkTenantCanCreate);
 apiRouter.get('/tenant/plan-usage', getTenantPlanUsage);
 apiRouter.get('/tenant/my-access', getTenantMyAccess);
@@ -331,6 +342,7 @@ apiRouter.get('/tenant/users/:userId/grants', getTenantUserGrants);
 apiRouter.put('/tenant/users/:userId/grants', saveTenantUserGrants);
 apiRouter.get('/tenant/users/:userId', getTenantUser);
 apiRouter.put('/tenant/users/:userId', updateTenantUser);
+apiRouter.patch('/tenant/users/:userId/status', updateTenantUserStatus);
 apiRouter.delete('/tenant/users/:userId', deleteTenantUser);
 
 apiRouter.get('/platform/customers', listPlatformCustomers);
