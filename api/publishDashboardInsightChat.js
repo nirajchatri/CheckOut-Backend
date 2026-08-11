@@ -1,5 +1,6 @@
 import sql from 'mssql';
 import { closeControlSqlServer, connectToControlSqlServer } from './controlDb/sqlserver.js';
+import { fetchPreferredLlmConfig } from './lib/llmConfigDb.js';
 import { invokeLlmChat } from './llm/chat.js';
 
 const slugRegex = /^dsp-[a-f0-9]{24}$/i;
@@ -25,16 +26,6 @@ const clip = (s, max) => {
     .replace(/\s+/g, ' ');
   if (t.length <= max) return t;
   return `${t.slice(0, max)}…`;
-};
-
-const loadPreferredLlmConfig = async (pool) => {
-  const result = await pool.request().query(`
-    SELECT TOP 1 provider, model_name
-    FROM dbo.LLM_Config
-    WHERE api_key IS NOT NULL AND LTRIM(RTRIM(api_key)) <> ''
-    ORDER BY CASE provider WHEN 'google' THEN 0 WHEN 'openai' THEN 1 WHEN 'anthropic' THEN 2 ELSE 3 END, provider ASC
-  `);
-  return result.recordset?.[0] || null;
 };
 
 function columnNamesFromRows(rows) {
@@ -185,7 +176,7 @@ export const postPublicDesignStudioPreviewChat = async (req, res) => {
 
     pool = await connectToControlSqlServer();
     const result = await pool.request().input('slug', sql.NVarChar, slug).query(`
-      SELECT TOP 1 slug, title, proposal_json
+      SELECT TOP 1 slug, title, proposal_json, tenant_id
       FROM dbo.design_studio_public_previews
       WHERE slug = @slug
     `);
@@ -199,7 +190,7 @@ export const postPublicDesignStudioPreviewChat = async (req, res) => {
     const facts = buildDashboardFacts(proposal, title);
     const bundledUser = buildUserBundle({ title, facts, history, message });
 
-    const llmRow = await loadPreferredLlmConfig(pool);
+    const llmRow = await fetchPreferredLlmConfig(pool, row.tenant_id);
     if (!llmRow) {
       return res.status(503).json({
         ok: false,
@@ -214,6 +205,7 @@ export const postPublicDesignStudioPreviewChat = async (req, res) => {
     }
 
     const payload = await invokeLlmChat({
+      tenantId: row.tenant_id ?? null,
       provider,
       model,
       userMessage: bundledUser,

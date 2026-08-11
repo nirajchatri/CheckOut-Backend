@@ -1,5 +1,5 @@
-import sql from 'mssql';
 import { closeControlSqlServer, connectToControlSqlServer } from './controlDb/sqlserver.js';
+import { fetchLlmProviderConfig } from './lib/llmConfigDb.js';
 import {
   formatMcpToolResult,
   mcpCallTool,
@@ -285,22 +285,20 @@ async function prepareMcpServers(servers) {
   return prepared;
 }
 
-async function loadLlmConfig(provider) {
+async function loadLlmConfig(provider, tenantId) {
   let configuredModel = '';
   let configuredApiKey = '';
   let configuredBaseUrl = '';
   let connection;
   try {
-    connection = await connectToControlSqlServer();
-    const result = await connection
-      .request()
-      .input('provider', sql.NVarChar, provider)
-      .query(`SELECT TOP 1 model_name, api_key, base_url FROM LLM_Config WHERE provider = @provider`);
-    const row = Array.isArray(result.recordset) && result.recordset.length > 0 ? result.recordset[0] : null;
-    if (row) {
-      configuredModel = String(row.model_name || '').trim();
-      configuredApiKey = String(row.api_key || '').trim();
-      configuredBaseUrl = String(row.base_url || '').trim();
+    if (tenantId != null) {
+      connection = await connectToControlSqlServer();
+      const row = await fetchLlmProviderConfig(connection, tenantId, provider);
+      if (row) {
+        configuredModel = String(row.model_name || '').trim();
+        configuredApiKey = String(row.api_key || '').trim();
+        configuredBaseUrl = String(row.base_url || '').trim();
+      }
     }
   } catch {
     /* optional */
@@ -869,7 +867,10 @@ export async function runAgentWithMcpTools(opts) {
     }
   }
 
-  const { configuredModel, configuredApiKey, configuredBaseUrl } = await loadLlmConfig(provider);
+  const { configuredModel, configuredApiKey, configuredBaseUrl } = await loadLlmConfig(
+    provider,
+    opts.tenantId ?? null
+  );
   const useModel = configuredModel || model;
 
   if (provider === 'openai') {
@@ -907,7 +908,10 @@ export async function runAgentWithMcpTools(opts) {
  */
 export async function postAgentStudioAgentRun(req, res) {
   try {
-    const out = await runAgentWithMcpTools(req.body || {});
+    const out = await runAgentWithMcpTools({
+      ...(req.body || {}),
+      tenantId: req.context?.tenantId ?? null,
+    });
     return res.json(out);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Agent run failed.';

@@ -1,5 +1,5 @@
-import sql from 'mssql';
 import { closeControlSqlServer, connectToControlSqlServer } from '../controlDb/sqlserver.js';
+import { fetchLlmProviderConfig } from '../lib/llmConfigDb.js';
 
 function normalizeImageAttachments(raw) {
   if (!Array.isArray(raw)) return [];
@@ -30,6 +30,7 @@ function normalizeImageAttachments(raw) {
  * @returns {Promise<{ reply: string }>}
  */
 export const invokeLlmChat = async ({
+  tenantId: tenantIdRaw = null,
   provider: providerRaw = '',
   model: modelRaw = '',
   userMessage: userMessageRaw = '',
@@ -41,6 +42,7 @@ export const invokeLlmChat = async ({
   attachments: attachmentsRaw = [],
 } = {}) => {
   const provider = String(providerRaw ?? '').trim().toLowerCase();
+  const tenantId = tenantIdRaw != null && Number.isFinite(Number(tenantIdRaw)) ? Number(tenantIdRaw) : null;
   const model = String(modelRaw ?? '').trim();
   const incomingUserMessage = String(userMessageRaw ?? '').trim();
   const dataSourceName = String(dataSourceNameRaw ?? '').trim();
@@ -91,18 +93,14 @@ export const invokeLlmChat = async ({
     let configuredBaseUrl = '';
     let connection;
     try {
-      connection = await connectToControlSqlServer();
-      const result = await connection
-        .request()
-        .input('provider', sql.NVarChar, provider)
-        .query(
-          `SELECT TOP 1 model_name, api_key, base_url FROM LLM_Config WHERE provider = @provider`
-        );
-      const row = Array.isArray(result.recordset) && result.recordset.length > 0 ? result.recordset[0] : null;
-      if (row) {
-        configuredModel = String(row.model_name || configuredModel || '').trim() || configuredModel;
-        configuredApiKey = String(row.api_key || '').trim();
-        configuredBaseUrl = String(row.base_url || '').trim();
+      if (tenantId != null) {
+        connection = await connectToControlSqlServer();
+        const row = await fetchLlmProviderConfig(connection, tenantId, provider);
+        if (row) {
+          configuredModel = String(row.model_name || configuredModel || '').trim() || configuredModel;
+          configuredApiKey = String(row.api_key || '').trim();
+          configuredBaseUrl = String(row.base_url || '').trim();
+        }
       }
     } catch {
       /* config table optional fallback */
@@ -292,8 +290,10 @@ export const invokeLlmChat = async ({
 
 export const chatWithLlm = async (req, res) => {
   const body = req.body ?? {};
+  const tenantId = req.context?.tenantId ?? null;
   try {
     const payload = await invokeLlmChat({
+      tenantId,
       provider: body.provider,
       model: body.model,
       userMessage: body.userMessage,

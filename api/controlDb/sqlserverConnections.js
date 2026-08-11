@@ -74,6 +74,77 @@ const buildPreviewConnectionUri = (row) => {
   return '';
 };
 
+const qSqlIdent = (name) => `[${String(name).replace(/]/g, ']]')}]`;
+
+/** Migrate legacy global LLM_Config (PK on provider) to per-tenant rows (PK on tenant_id + provider). */
+const ensureLlmConfigTenantSchema = async (pool) => {
+  const tableRs = await pool.request().query(`
+    SELECT CASE WHEN OBJECT_ID(N'dbo.LLM_Config', N'U') IS NOT NULL THEN 1 ELSE 0 END AS exists_flag
+  `);
+  if (!tableRs.recordset?.[0]?.exists_flag) return;
+
+  const colRs = await pool.request().query(`
+    SELECT COL_LENGTH('dbo.LLM_Config', 'tenant_id') AS tenant_col_len
+  `);
+  const hasTenantColumn = colRs.recordset?.[0]?.tenant_col_len != null;
+
+  if (!hasTenantColumn) {
+    await pool.request().query(`ALTER TABLE dbo.LLM_Config ADD tenant_id INT NULL`);
+
+    const tenantRs = await pool.request().query(`SELECT TOP 1 id FROM dbo.tenants ORDER BY id`);
+    let defaultTenantId = Number(tenantRs.recordset?.[0]?.id);
+    if (!Number.isFinite(defaultTenantId) || defaultTenantId <= 0) defaultTenantId = 1;
+
+    await pool
+      .request()
+      .input('tenantId', sql.Int, defaultTenantId)
+      .query(`UPDATE dbo.LLM_Config SET tenant_id = @tenantId WHERE tenant_id IS NULL`);
+
+    const pkRs = await pool.request().query(`
+      SELECT kc.name AS pk_name
+      FROM sys.key_constraints kc
+      WHERE kc.parent_object_id = OBJECT_ID(N'dbo.LLM_Config') AND kc.type = 'PK'
+    `);
+    const pkName = pkRs.recordset?.[0]?.pk_name;
+    if (pkName) {
+      await pool.request().query(`ALTER TABLE dbo.LLM_Config DROP CONSTRAINT ${qSqlIdent(pkName)}`);
+    }
+
+    await pool.request().query(`ALTER TABLE dbo.LLM_Config ALTER COLUMN tenant_id INT NOT NULL`);
+  }
+
+  const pkColsRs = await pool.request().query(`
+    SELECT c.name
+    FROM sys.indexes i
+    INNER JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+    INNER JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
+    WHERE i.object_id = OBJECT_ID(N'dbo.LLM_Config') AND i.is_primary_key = 1
+    ORDER BY ic.key_ordinal
+  `);
+  const pkCols = (pkColsRs.recordset || []).map((row) => String(row.name || '').toLowerCase());
+  const hasCompositePk =
+    pkCols.length === 2 && pkCols.includes('tenant_id') && pkCols.includes('provider');
+
+  if (!hasCompositePk) {
+    const pkRs = await pool.request().query(`
+      SELECT kc.name AS pk_name
+      FROM sys.key_constraints kc
+      WHERE kc.parent_object_id = OBJECT_ID(N'dbo.LLM_Config') AND kc.type = 'PK'
+    `);
+    const pkName = pkRs.recordset?.[0]?.pk_name;
+    if (pkName) {
+      await pool.request().query(`ALTER TABLE dbo.LLM_Config DROP CONSTRAINT ${qSqlIdent(pkName)}`);
+    }
+    await pool.request().query(`
+      IF NOT EXISTS (
+        SELECT 1 FROM sys.key_constraints
+        WHERE name = N'PK_LLM_Config' AND parent_object_id = OBJECT_ID(N'dbo.LLM_Config')
+      )
+        ALTER TABLE dbo.LLM_Config ADD CONSTRAINT PK_LLM_Config PRIMARY KEY (tenant_id, provider)
+    `);
+  }
+};
+
 export const ensureCoreTables = async (pool) => {
   await pool.request().query(`
     IF OBJECT_ID(N'dbo.tenants', N'U') IS NULL
@@ -147,14 +218,20 @@ export const ensureCoreTables = async (pool) => {
     IF OBJECT_ID(N'dbo.LLM_Config', N'U') IS NULL
     BEGIN
       CREATE TABLE dbo.LLM_Config (
-        provider NVARCHAR(40) PRIMARY KEY,
+        tenant_id INT NOT NULL,
+        provider NVARCHAR(40) NOT NULL,
         model_name NVARCHAR(255) NOT NULL DEFAULT '',
         api_key NVARCHAR(MAX) NULL,
         base_url NVARCHAR(MAX) NULL,
-        updated_at DATETIME2 NULL
+        updated_at DATETIME2 NULL,
+        CONSTRAINT PK_LLM_Config PRIMARY KEY (tenant_id, provider)
       );
     END
   `);
+  await ensureLlmConfigTenantSchema(pool).catch((error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error('[ensureCoreTables] LLM_Config tenant migration failed:', message);
+  });
   await pool.request().query(`
     IF OBJECT_ID(N'dbo.api_builder_slug_routes', N'U') IS NULL
     BEGIN
@@ -911,14 +988,31 @@ export const deleteConnectionProfile = async (req, res) => {
   }
 };
 
-export const getLlmConfigs = async (_req, res) => {
+export const getLlmConfigs = async (req, res) => {
   let pool;
   try {
+    const ctx = req.context || {};
+    let tenantId = ctx.tenantId ?? null;
+    if (tenantId == null) {
+      if (ctx.email || req.query?.email) {
+        const resolved = await getOrCreateUserAndTenantByEmail(ctx.email || req.query?.email, ctx.fullName || '');
+        tenantId = resolved.tenantId;
+      } else {
+        tenantId = await getOrCreateDefaultTenantId();
+      }
+    }
+    if (tenantId == null) {
+      return res.status(500).json({ ok: false, message: 'Unable to resolve workspace tenant.' });
+    }
     pool = await connectToControlSqlServer();
     await ensureCoreTables(pool);
-    const rs = await pool.request().query(`
+    const rs = await pool
+      .request()
+      .input('tenantId', sql.Int, Number(tenantId))
+      .query(`
       SELECT provider, model_name, api_key, base_url, updated_at
       FROM dbo.LLM_Config
+      WHERE tenant_id = @tenantId
       ORDER BY provider ASC
     `);
     return res.json({ ok: true, configs: rs.recordset || [] });
@@ -939,22 +1033,36 @@ export const saveLlmConfig = async (req, res) => {
   if (!modelName) return res.status(400).json({ ok: false, message: 'modelName is required.' });
   let pool;
   try {
+    const ctx = req.context || {};
+    let tenantId = ctx.tenantId ?? null;
+    if (tenantId == null) {
+      if (ctx.email || req.body?.email) {
+        const resolved = await getOrCreateUserAndTenantByEmail(ctx.email || req.body?.email, ctx.fullName || req.body?.fullName || '');
+        tenantId = resolved.tenantId;
+      } else {
+        tenantId = await getOrCreateDefaultTenantId();
+      }
+    }
+    if (tenantId == null) {
+      return res.status(500).json({ ok: false, message: 'Unable to resolve workspace tenant.' });
+    }
     pool = await connectToControlSqlServer();
     await ensureCoreTables(pool);
     await pool
       .request()
+      .input('tenantId', sql.Int, Number(tenantId))
       .input('provider', sql.NVarChar, provider)
       .input('modelName', sql.NVarChar, modelName)
       .input('apiKey', sql.NVarChar(sql.MAX), apiKey || null)
       .input('baseUrl', sql.NVarChar(sql.MAX), baseUrl || null).query(`
         MERGE dbo.LLM_Config AS target
-        USING (SELECT @provider AS provider) AS source
-        ON target.provider = source.provider
+        USING (SELECT @tenantId AS tenant_id, @provider AS provider) AS source
+        ON target.tenant_id = source.tenant_id AND target.provider = source.provider
         WHEN MATCHED THEN
           UPDATE SET model_name = @modelName, api_key = @apiKey, base_url = @baseUrl, updated_at = SYSDATETIME()
         WHEN NOT MATCHED THEN
-          INSERT (provider, model_name, api_key, base_url, updated_at)
-          VALUES (@provider, @modelName, @apiKey, @baseUrl, SYSDATETIME());
+          INSERT (tenant_id, provider, model_name, api_key, base_url, updated_at)
+          VALUES (@tenantId, @provider, @modelName, @apiKey, @baseUrl, SYSDATETIME());
       `);
     return res.json({ ok: true, message: 'LLM configuration saved.' });
   } catch (error) {

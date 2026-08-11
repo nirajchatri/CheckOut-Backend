@@ -9,6 +9,7 @@ import {
   saveMasterDetailBundle,
 } from './connections/schemaRoutes.js';
 import { buildNlGridSearchPrompt, parseNlGridSearchReply } from './nlGridSearch.js';
+import { fetchPreferredLlmConfig } from './lib/llmConfigDb.js';
 import { invokeLlmChat } from './llm/chat.js';
 
 const slugRegexBuilderApp = /^bapp-[a-f0-9]{24}$/i;
@@ -46,7 +47,7 @@ const ensureBuilderPublicAppsTable = async (pool) => {
 const loadAppRowBySlug = async (pool, slug, { includeOwner = false } = {}) => {
   const cols = includeOwner
     ? 'slug, title, schema_connection_id, connector_type, payload_json, updated_at, tenant_id, owner_user_id'
-    : 'slug, title, schema_connection_id, connector_type, payload_json, updated_at';
+    : 'slug, title, schema_connection_id, connector_type, payload_json, updated_at, tenant_id';
   const result = await pool.request().input('slug', sql.NVarChar, slug).query(`
     SELECT TOP 1 ${cols}
     FROM dbo.builder_public_apps
@@ -280,16 +281,6 @@ export const postPublicBuilderAppMutate = async (req, res) => {
   return proxyConnectionRoute(req, res, slug, mutateConnectionTableData);
 };
 
-const loadPreferredLlmConfig = async (pool) => {
-  const result = await pool.request().query(`
-    SELECT TOP 1 provider, model_name, api_key, base_url
-    FROM dbo.LLM_Config
-    WHERE api_key IS NOT NULL AND LTRIM(RTRIM(api_key)) <> ''
-    ORDER BY CASE provider WHEN 'google' THEN 0 WHEN 'openai' THEN 1 WHEN 'anthropic' THEN 2 ELSE 3 END, provider ASC
-  `);
-  return result.recordset?.[0] || null;
-};
-
 export const postPublicBuilderAppGridSearch = async (req, res) => {
   let pool;
   try {
@@ -334,7 +325,7 @@ export const postPublicBuilderAppGridSearch = async (req, res) => {
       return { name, type: 'text', ...(label ? { label } : {}) };
     });
 
-    const llmRow = await loadPreferredLlmConfig(pool);
+    const llmRow = await fetchPreferredLlmConfig(pool, row.tenant_id);
     if (!llmRow) {
       return res.json({ ok: true, spec: { summary: query, keywords: query }, fallback: true });
     }
@@ -348,6 +339,7 @@ export const postPublicBuilderAppGridSearch = async (req, res) => {
     const prompt = buildNlGridSearchPrompt(table, columnHints, query);
     try {
       const payload = await invokeLlmChat({
+        tenantId: row.tenant_id ?? null,
         provider,
         model,
         userMessage: prompt,

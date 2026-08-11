@@ -50,10 +50,16 @@ app.use((err, _req, res, _next) => {
 const bootstrapControlDb = async () => {
   try {
     await bootstrapControlDbTables();
-    console.log('Control DB bootstrap complete (connection_profiles, user_profile).');
+    console.log('Control DB bootstrap complete (connection_profiles, LLM_Config, user_profile).');
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error(`Control DB bootstrap failed: ${message}`);
+    if (error instanceof Error && error.stack) {
+      console.error(error.stack);
+    }
+    console.error(
+      'API will start but database-backed routes may fail until bootstrap succeeds. Check SQL connectivity and run sql/migrate_llm_config_tenant.sql if LLM_Config migration is pending.'
+    );
   }
 };
 
