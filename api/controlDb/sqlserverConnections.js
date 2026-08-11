@@ -136,6 +136,14 @@ export const ensureCoreTables = async (pool) => {
     END
   `);
   await pool.request().query(`
+    IF OBJECT_ID(N'dbo.connection_profiles', N'U') IS NOT NULL
+      AND COL_LENGTH('dbo.connection_profiles', 'password_value') IS NULL
+    BEGIN
+      ALTER TABLE dbo.connection_profiles ADD password_value NVARCHAR(MAX) NULL;
+      UPDATE dbo.connection_profiles SET password_value = N'' WHERE password_value IS NULL;
+    END
+  `);
+  await pool.request().query(`
     IF OBJECT_ID(N'dbo.LLM_Config', N'U') IS NULL
     BEGIN
       CREATE TABLE dbo.LLM_Config (
@@ -310,6 +318,10 @@ export const saveConnectionProfile = async (req, res) => {
             owner_user_id = ISNULL(target.owner_user_id, @ownerUserId),
             visibility = ISNULL(target.visibility, 'tenant_shared'),
             friendly_name = @friendlyName,
+            host = @host,
+            port = @port,
+            database_name = @databaseName,
+            username = @username,
             password_value = @passwordValue,
             updated_at = SYSDATETIME()
         WHEN NOT MATCHED THEN
@@ -380,6 +392,9 @@ const resolveTenantAndOwnerForConnectionList = async (req) => {
   };
 };
 
+/** Studio session lists may include stored credentials; JWT-only public API clients must not. */
+const shouldIncludeConnectionCredentials = (req) => !req.context?.authViaPublicApiJwt;
+
 /** Workspace visibility: tenant bucket OR rows owned by this user (fixes tenant_id drift / NULL tenant). */
 
 export const listConnectionProfiles = async (req, res) => {
@@ -391,12 +406,15 @@ export const listConnectionProfiles = async (req, res) => {
     }
     const connectorFilter = normalizeConnectorType(req.query?.connector) || 'mysql';
     const typeVariants = connectorTypeVariantsForFilter(connectorFilter);
+    const includeCredentials = shouldIncludeConnectionCredentials(req);
     pool = await connectToControlSqlServer();
     await ensureCoreTables(pool);
     const grantCtx = await resolveProjectGrantContext(pool, tenantId, ownerUserId);
 
     let sqlText = `
-        SELECT id, owner_user_id, friendly_name, host, port, database_name, username, connector_type, created_at, updated_at
+        SELECT id, owner_user_id, friendly_name, host, port, database_name, username, connector_type, created_at, updated_at${
+          includeCredentials ? ', password_value' : ''
+        }
         FROM dbo.connection_profiles
         WHERE connector_type IN (`;
     const rq = pool.request();
@@ -418,6 +436,7 @@ export const listConnectionProfiles = async (req, res) => {
         is_default: canonical === 'sqlserver' && isDefaultControlProfileRow(rowForPreview),
         connection_string: buildPreviewConnectionUri(rowForPreview),
         accessLevel: resolveResourceAccessLevel(grantCtx, 'datasource', id, ownerUserId) || 'view',
+        ...(includeCredentials ? { password: String(row.password_value ?? '') } : {}),
       };
     });
     return res.json({ ok: true, connections });
@@ -444,11 +463,14 @@ export const listAllWorkspaceConnectionProfiles = async (req, res) => {
     pool = await connectToControlSqlServer();
     await ensureCoreTables(pool);
     const grantCtx = await resolveProjectGrantContext(pool, tenantId, ownerUserId);
+    const includeCredentials = shouldIncludeConnectionCredentials(req);
 
     const rq = pool.request();
     const scopeWhere = buildConnectionResourceScope(grantCtx, rq, tenantId);
     const sqlText = `
-      SELECT id, owner_user_id, friendly_name, host, port, database_name, username, connector_type, created_at, updated_at
+      SELECT id, owner_user_id, friendly_name, host, port, database_name, username, connector_type, created_at, updated_at${
+        includeCredentials ? ', password_value' : ''
+      }
       FROM dbo.connection_profiles
       WHERE ${scopeWhere}
       ORDER BY connector_type ASC, id DESC`;
@@ -473,6 +495,7 @@ export const listAllWorkspaceConnectionProfiles = async (req, res) => {
         is_default: connectorOut === 'sqlserver' && isDefaultControlProfileRow(rowForPreview),
         connection_string: buildPreviewConnectionUri(rowForPreview),
         accessLevel: resolveResourceAccessLevel(grantCtx, 'datasource', id, ownerUserId) || 'view',
+        ...(includeCredentials ? { password: String(row.password_value ?? '') } : {}),
       };
     });
 
@@ -485,10 +508,66 @@ export const listAllWorkspaceConnectionProfiles = async (req, res) => {
   }
 };
 
+export const getConnectionProfile = async (req, res) => {
+  const { id } = req.params;
+  if (!id) return res.status(400).json({ ok: false, message: 'Missing connection id.' });
+  let pool;
+  try {
+    const ctx = req.context || {};
+    let tenantId = ctx.tenantId ?? null;
+    if (tenantId == null) {
+      if (ctx.email || req.query?.email) {
+        const resolved = await getOrCreateUserAndTenantByEmail(ctx.email || req.query?.email, ctx.fullName || '');
+        tenantId = resolved.tenantId;
+      } else {
+        tenantId = await getOrCreateDefaultTenantId();
+      }
+    }
+    pool = await connectToControlSqlServer();
+    await ensureCoreTables(pool);
+    const rs = await pool.request().input('id', sql.Int, Number(id)).query(`
+      SELECT TOP 1 id, friendly_name, host, port, database_name, username, password_value, connector_type, tenant_id, created_at, updated_at
+      FROM dbo.connection_profiles
+      WHERE id = @id
+    `);
+    const row = rs.recordset?.[0];
+    if (!row) return res.status(404).json({ ok: false, message: 'Connection not found.' });
+    if (row.tenant_id == null || Number(row.tenant_id) !== Number(tenantId)) {
+      return res.status(403).json({ ok: false, message: 'Connection does not belong to this tenant.' });
+    }
+    const connectorOut = normalizeConnectorType(row.connector_type) || String(row.connector_type || 'mysql');
+    const rowForPreview = { ...row, connector_type: connectorOut };
+    return res.json({
+      ok: true,
+      connection: {
+        id: Number(row.id),
+        friendly_name: row.friendly_name,
+        host: row.host,
+        port: row.port,
+        database_name: row.database_name,
+        username: row.username,
+        password: String(row.password_value ?? ''),
+        connector_type: connectorOut,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        is_default: connectorOut === 'sqlserver' && isDefaultControlProfileRow(rowForPreview),
+        connection_string: buildPreviewConnectionUri(rowForPreview),
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to fetch connection.';
+    return res.status(500).json({ ok: false, message });
+  } finally {
+    await closeControlSqlServer(pool);
+  }
+};
+
+export const getConnectionCredentials = getConnectionProfile;
+
 export const updateConnectionProfile = async (req, res) => {
   const { id } = req.params;
   const { friendlyName, host, port, database, username, password } = req.body ?? {};
-  if (!id || !friendlyName || !host || !port || !database || !username || !password) {
+  if (!id || !friendlyName || !host || !port || !database || !username) {
     return res.status(400).json({ ok: false, message: 'Missing required fields for update.' });
   }
   let pool;
@@ -506,14 +585,20 @@ export const updateConnectionProfile = async (req, res) => {
     pool = await connectToControlSqlServer();
     await ensureCoreTables(pool);
     const existing = await pool.request().input('id', sql.Int, Number(id)).query(`
-      SELECT TOP 1 connector_type, tenant_id FROM dbo.connection_profiles WHERE id = @id
+      SELECT TOP 1 connector_type, tenant_id, password_value FROM dbo.connection_profiles WHERE id = @id
     `);
     if (!existing.recordset?.length) return res.status(404).json({ ok: false, message: 'Connection not found.' });
-    const existingTenantId = existing.recordset[0].tenant_id;
+    const existingRow = existing.recordset[0];
+    const existingTenantId = existingRow.tenant_id;
     if (existingTenantId == null || Number(existingTenantId) !== Number(tenantId)) {
       return res.status(403).json({ ok: false, message: 'Connection does not belong to this tenant.' });
     }
-    const effectiveConnector = String(existing.recordset[0].connector_type || 'mysql');
+    const passwordProvided = password !== undefined && password !== null && String(password).length > 0;
+    const passwordToStore = passwordProvided ? String(password) : String(existingRow.password_value ?? '');
+    if (!passwordToStore) {
+      return res.status(400).json({ ok: false, message: 'Password is required.' });
+    }
+    const effectiveConnector = String(existingRow.connector_type || 'mysql');
     let sanitizedHost;
     if (effectiveConnector === 'mongodb' && /^\s*mongodb(\+srv)?:\/\//i.test(String(host))) sanitizedHost = String(host).trim();
     else if (effectiveConnector === 'sqlserver') sanitizedHost = sqlServerHostForStorage(host);
@@ -530,7 +615,7 @@ export const updateConnectionProfile = async (req, res) => {
       .input('port', sql.Int, portNum)
       .input('databaseName', sql.NVarChar, String(database))
       .input('username', sql.NVarChar, String(username))
-      .input('passwordValue', sql.NVarChar(sql.MAX), String(password))
+      .input('passwordValue', sql.NVarChar(sql.MAX), passwordToStore)
       .input('profileKey', sql.NVarChar, profileKey).query(`
         UPDATE dbo.connection_profiles
         SET friendly_name = @friendlyName, host = @host, port = @port, database_name = @databaseName, username = @username,
@@ -539,7 +624,7 @@ export const updateConnectionProfile = async (req, res) => {
       `);
     const connectionString =
       effectiveConnector === 'mysql'
-        ? buildMysqlConnectionUri({ host: sanitizedHost, port: portNum, database, username, password }, { includePassword: true })
+        ? buildMysqlConnectionUri({ host: sanitizedHost, port: portNum, database, username, password: passwordToStore }, { includePassword: true })
         : buildPreviewConnectionUri({ connector_type: effectiveConnector, host: sanitizedHost, port: portNum, database_name: database, username });
     await logActivity({
       tenantId,

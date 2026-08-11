@@ -90,6 +90,8 @@ import {
 } from './builderPublicApps.js';
 import {
   deleteConnectionProfile,
+  getConnectionProfile,
+  getConnectionCredentials,
   getMySqlTableData,
   getLlmConfigs,
   listConnectionProfiles,
@@ -384,6 +386,8 @@ apiRouter.post('/connections/mysql/save', saveConnectionProfile);
 
 apiRouter.put('/connections/:id', updateConnectionProfile);
 apiRouter.delete('/connections/:id', deleteConnectionProfile);
+apiRouter.get('/connections/:id', getConnectionProfile);
+apiRouter.get('/connections/:id/credentials', getConnectionCredentials);
 apiRouter.put('/connections/mysql/:id', updateConnectionProfile);
 apiRouter.delete('/connections/mysql/:id', deleteConnectionProfile);
 
