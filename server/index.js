@@ -16,6 +16,16 @@ for (const base of [backendRoot, repoRoot]) {
   dotenv.config({ path: path.join(base, '.env.local'), override: true });
 }
 
+// Keep the process alive on stray async errors (e.g. a late DB pool 'error'
+// event from a failed connection test). Without these, an unhandled error can
+// crash Node and the gateway serves an HTTP 502 to clients.
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
+process.on('uncaughtException', (error) => {
+  console.error('Uncaught exception:', error);
+});
+
 const app = express();
 const { host, port } = resolveLocalListenConfig();
 

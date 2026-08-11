@@ -68,17 +68,18 @@ export const testDataSourceConnection = async (req, res) => {
       config.port = portNum && Number.isFinite(portNum) && portNum > 0 ? portNum : defaultPorts.sqlserver;
     }
 
+    // Use a dedicated pool (not the process-wide global `sql.connect`) so that a
+    // user-supplied bad host can't emit an unhandled 'error' event that crashes the
+    // process (which surfaces to clients as an HTTP 502 from the gateway).
+    const pool = new sql.ConnectionPool(config);
+    pool.on('error', (poolErr) => {
+      console.error('[connections/test] sqlserver pool error', poolErr?.message || poolErr);
+    });
     try {
-      await sql.connect(config);
-      await sql.query`SELECT 1 AS ok`;
-      await sql.close();
+      await pool.connect();
+      await pool.request().query('SELECT 1 AS ok');
       return res.json({ ok: true, message: 'Successfully connected to SQL Server.' });
     } catch (error) {
-      try {
-        await sql.close();
-      } catch {
-        /* ignore */
-      }
       const err = error instanceof Error ? error : new Error('SQL Server connection failed.');
       let message = err.message;
       const code = /** @type {{ code?: string }} */ (error).code;
@@ -86,6 +87,12 @@ export const testDataSourceConnection = async (req, res) => {
         message = `${message} — Use a DNS name or IP that resolves on this machine. For a named instance, enter SERVER\\INSTANCE in the host field (backslash). If the port is not 1433, use HOST,PORT or set the port field.`;
       }
       return res.status(500).json({ ok: false, message });
+    } finally {
+      try {
+        await pool.close();
+      } catch {
+        /* ignore */
+      }
     }
   }
 

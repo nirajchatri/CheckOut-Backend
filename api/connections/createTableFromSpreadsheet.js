@@ -589,7 +589,11 @@ export async function createTableFromSpreadsheetOnProfile(profile, payload) {
     config.port = port && Number.isFinite(port) && port > 0 ? port : 1433;
   }
 
-  const pool = await sql.connect(config);
+  const pool = new sql.ConnectionPool(config);
+  pool.on('error', (poolErr) => {
+    console.error('[createTableFromSpreadsheet] sqlserver pool error', poolErr?.message || poolErr);
+  });
+  await pool.connect();
   try {
     const exists = await tableExistsSqlServer(pool, ref);
     if (exists && (mode === 'insert' || mode === 'auto')) {
