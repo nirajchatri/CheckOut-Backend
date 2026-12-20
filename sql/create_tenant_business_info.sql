@@ -1,4 +1,4 @@
--- XeroCode control DB: tenant business profile (one row per tenant)
+-- CheckOut.pe control DB (AI_CHECKOUT): tenant business profile (one row per tenant)
 -- Requires dbo.tenants and dbo.user_profile to exist first.
 
 IF OBJECT_ID(N'dbo.tenant_business_info', N'U') IS NULL

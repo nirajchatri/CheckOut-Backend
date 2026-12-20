@@ -1,5 +1,5 @@
 -- Migrate dbo.LLM_Config from global (provider PK) to per-tenant (tenant_id + provider PK).
--- Run against the xerocode control database if API auto-migration did not apply.
+-- Run against the AI_CHECKOUT control database if API auto-migration did not apply.
 
 IF OBJECT_ID(N'dbo.LLM_Config', N'U') IS NULL
 BEGIN
