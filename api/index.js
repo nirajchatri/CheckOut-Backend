@@ -63,10 +63,15 @@ import {
   submitPublicBuilderForm,
 } from './builderPublicForms.js';
 import {
+  deleteWebsiteCmsItem,
+  deleteWebsitePage,
   getPublicMarquee,
   getPublicWebsitePage,
+  listPublicWebsiteCmsItems,
   listWebsiteCmsAdmin,
   saveMarqueeSettings,
+  saveWebsiteCmsItem,
+  saveWebsitePage,
   saveWebsiteSection,
   saveWebsiteSettings,
 } from './websiteCms.js';
@@ -77,6 +82,7 @@ import {
   setCmsPasswordWithOtp,
 } from './websiteCmsAuth.js';
 import { submitWebsiteContact } from './websiteContact.js';
+import { checkoutCmsRouter } from './checkoutCms/router.js';
 import {
   getPublicBuilderApp,
   getPublicBuilderAppFkLookup,
@@ -167,6 +173,53 @@ import {
   updateTenantUser,
   updateTenantUserStatus,
 } from './tenantUserManagement.js';
+import {
+  deleteCheckoutAppUser,
+  getCheckoutAppUser,
+  listCheckoutAppUsers,
+} from './appUsersAdmin.js';
+import {
+  createCheckoutAppMenu,
+  createCheckoutAppSubmenu,
+  deleteCheckoutAppMenu,
+  deleteCheckoutAppSubmenu,
+  listCheckoutAppMenus,
+  listCheckoutAppMenusPublic,
+  reorderCheckoutAppMenus,
+  reorderCheckoutAppSubmenus,
+  updateCheckoutAppMenu,
+  updateCheckoutAppSubmenu,
+} from './appMenusAdmin.js';
+import {
+  createCheckoutAppPage,
+  deleteCheckoutAppPage,
+  getCheckoutAppPageBySlug,
+  listCheckoutAppPages,
+  updateCheckoutAppPage,
+} from './appPagesAdmin.js';
+import {
+  createCheckoutAppBank,
+  deleteCheckoutAppBank,
+  listCheckoutAppBanks,
+  listCheckoutAppBanksPublic,
+  toggleCheckoutAppBank,
+  updateCheckoutAppBank,
+} from './appBanksAdmin.js';
+import {
+  createCheckoutAppMaster,
+  createCheckoutAppMasterOption,
+  deleteCheckoutAppMaster,
+  deleteCheckoutAppMasterOption,
+  listCheckoutAppMasters,
+  listCheckoutAppMastersPublic,
+  updateCheckoutAppMaster,
+  updateCheckoutAppMasterOption,
+} from './appMastersAdmin.js';
+import {
+  createCheckoutAppAccount,
+  deleteCheckoutAppAccount,
+  listCheckoutAppAccounts,
+} from './appAccountsAdmin.js';
 import { listPlatformPricing, savePlatformPricing } from './platformPricing.js';
 import { getStudioLandingHelp, saveStudioLandingHelp } from './studioLandingHelp.js';
 import { getHelpCenter, saveHelpCenter } from './helpCenter.js';
@@ -227,6 +280,9 @@ apiRouter.use(restrictPublicApiJwtRoutes);
 apiRouter.get('/health', (_req, res) => {
   res.json({ ok: true });
 });
+
+/** CheckOut.pe website CMS (content, auth cookies, upload/media) — before slug catch-alls. */
+apiRouter.use(checkoutCmsRouter);
 
 apiRouter.get('/health/ready', async (_req, res) => {
   let pool;
@@ -300,7 +356,7 @@ apiRouter.get('/agents', listSavedAgents);
 apiRouter.post('/agents', saveAgentStudioRecord);
 apiRouter.delete('/agents/:id', deleteAgentStudioRecord);
 
-/** Workspace user data in control DB (`xerocode`) — scoped by signed-in user (`x-user-email`). */
+/** Workspace user data in control DB (`AI_CHECKOUT`) — scoped by signed-in user (`x-user-email`). */
 apiRouter.get('/workspace/guardrails-catalog', getWorkspaceGuardrailsCatalog);
 apiRouter.put('/workspace/guardrails-catalog', saveWorkspaceGuardrailsCatalog);
 
@@ -347,6 +403,53 @@ apiRouter.put('/tenant/users/:userId', updateTenantUser);
 apiRouter.patch('/tenant/users/:userId/status', updateTenantUserStatus);
 apiRouter.delete('/tenant/users/:userId', deleteTenantUser);
 
+/** CheckOut Frontend customer users (checkout.dbo.Users) — Admin Users Detail page */
+apiRouter.get('/checkout-app/users', listCheckoutAppUsers);
+apiRouter.get('/checkout-app/users/:userId', getCheckoutAppUser);
+apiRouter.delete('/checkout-app/users/:userId', deleteCheckoutAppUser);
+
+/** CheckOut Frontend app menus (checkout.dbo.app_menu / app_submenu) */
+apiRouter.get('/checkout-app/menus/public', listCheckoutAppMenusPublic);
+apiRouter.get('/checkout-app/menus', listCheckoutAppMenus);
+apiRouter.post('/checkout-app/menus', createCheckoutAppMenu);
+apiRouter.put('/checkout-app/menus/reorder', reorderCheckoutAppMenus);
+apiRouter.put('/checkout-app/menus/:menuId', updateCheckoutAppMenu);
+apiRouter.delete('/checkout-app/menus/:menuId', deleteCheckoutAppMenu);
+apiRouter.post('/checkout-app/menus/:menuId/submenus', createCheckoutAppSubmenu);
+apiRouter.put('/checkout-app/menus/:menuId/submenus/reorder', reorderCheckoutAppSubmenus);
+apiRouter.put('/checkout-app/menus/:menuId/submenus/:submenuId', updateCheckoutAppSubmenu);
+apiRouter.delete('/checkout-app/menus/:menuId/submenus/:submenuId', deleteCheckoutAppSubmenu);
+
+/** CheckOut Admin app pages (checkout.dbo.app_page) — link from menus */
+apiRouter.get('/checkout-app/pages', listCheckoutAppPages);
+apiRouter.get('/checkout-app/pages/by-slug/:slug', getCheckoutAppPageBySlug);
+apiRouter.post('/checkout-app/pages', createCheckoutAppPage);
+apiRouter.put('/checkout-app/pages/:pageId', updateCheckoutAppPage);
+apiRouter.delete('/checkout-app/pages/:pageId', deleteCheckoutAppPage);
+
+/** Banks master (checkout.dbo.app_bank) */
+apiRouter.get('/checkout-app/banks/public', listCheckoutAppBanksPublic);
+apiRouter.get('/checkout-app/banks', listCheckoutAppBanks);
+apiRouter.post('/checkout-app/banks', createCheckoutAppBank);
+apiRouter.put('/checkout-app/banks/:bankId', updateCheckoutAppBank);
+apiRouter.patch('/checkout-app/banks/:bankId/toggle', toggleCheckoutAppBank);
+apiRouter.delete('/checkout-app/banks/:bankId', deleteCheckoutAppBank);
+
+/** Platform masters / dropdowns */
+apiRouter.get('/checkout-app/masters/public', listCheckoutAppMastersPublic);
+apiRouter.get('/checkout-app/masters', listCheckoutAppMasters);
+apiRouter.post('/checkout-app/masters', createCheckoutAppMaster);
+apiRouter.put('/checkout-app/masters/:masterId', updateCheckoutAppMaster);
+apiRouter.delete('/checkout-app/masters/:masterId', deleteCheckoutAppMaster);
+apiRouter.post('/checkout-app/masters/:masterId/options', createCheckoutAppMasterOption);
+apiRouter.put('/checkout-app/masters/:masterId/options/:optionId', updateCheckoutAppMasterOption);
+apiRouter.delete('/checkout-app/masters/:masterId/options/:optionId', deleteCheckoutAppMasterOption);
+
+/** User accounts (checkout.dbo.Accounts) */
+apiRouter.get('/checkout-app/accounts', listCheckoutAppAccounts);
+apiRouter.post('/checkout-app/accounts', createCheckoutAppAccount);
+apiRouter.delete('/checkout-app/accounts/:accountId', deleteCheckoutAppAccount);
+
 apiRouter.get('/platform/customers', listPlatformCustomers);
 apiRouter.get('/platform/customers/:tenantId/users', listPlatformCustomerUsers);
 apiRouter.patch('/platform/customers/:tenantId/status', updatePlatformCustomerStatus);
@@ -362,6 +465,14 @@ apiRouter.post('/platform/pricing/upgrade-request', submitPlatformUpgradeRequest
 apiRouter.post('/platform/pricing/enterprise-lead', submitPlatformEnterpriseLead);
 
 apiRouter.get('/website/cms', listWebsiteCmsAdmin);
+apiRouter.post('/website/cms/pages', saveWebsitePage);
+apiRouter.put('/website/cms/pages/:id', saveWebsitePage);
+apiRouter.delete('/website/cms/pages/:id', deleteWebsitePage);
+apiRouter.post('/website/cms/items', saveWebsiteCmsItem);
+apiRouter.put('/website/cms/items/:id', saveWebsiteCmsItem);
+apiRouter.delete('/website/cms/items/:id', deleteWebsiteCmsItem);
+apiRouter.get('/website/cms/items', listPublicWebsiteCmsItems);
+apiRouter.get('/website/items', listPublicWebsiteCmsItems);
 apiRouter.post('/website/cms/sections', saveWebsiteSection);
 apiRouter.put('/website/cms/settings', saveWebsiteSettings);
 apiRouter.put('/website/cms/marquee', saveMarqueeSettings);

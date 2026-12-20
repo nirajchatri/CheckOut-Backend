@@ -204,7 +204,7 @@ export async function mcpConnect(cfg) {
     params: {
       protocolVersion: MCP_PROTOCOL,
       capabilities: {},
-      clientInfo: { name: 'xerocode-agent-studio', version: '1.0.0' },
+      clientInfo: { name: 'checkout-agent-studio', version: '1.0.0' },
     },
   });
 

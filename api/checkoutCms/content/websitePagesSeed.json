@@ -1,0 +1,1229 @@
+{
+  "pages": [
+    {
+      "slug": "home",
+      "route": "/",
+      "badge": "Marketing",
+      "title": "Home",
+      "intro": "CheckOut.pe — MSME liquidity and credit platform.",
+      "sections": [],
+      "faqs": [
+        {
+          "question": "What is CheckOut.pe?",
+          "answer": "CheckOut.pe is an MSME-focused platform by CheckOut Technology Private Limited that combines payments, credit intelligence, and liquidity tools to help businesses manage cash flow without relying only on traditional debt."
+        },
+        {
+          "question": "Who can use CheckOut.pe?",
+          "answer": "Registered MSMEs — including retailers, distributors, service providers, and digital brands — that complete merchant onboarding and KYC can access platform services."
+        },
+        {
+          "question": "How do I get started?",
+          "answer": "Click Get Started to sign in or register, complete KYC, and activate the services you need. You can also submit an enquiry on our Contact page for a guided walkthrough."
+        },
+        {
+          "question": "Is my business data secure?",
+          "answer": "Yes. CheckOut.pe uses encryption, access controls, and compliance processes aligned with RBI and partner bank requirements to protect merchant and customer data."
+        },
+        {
+          "question": "Where can I get help?",
+          "answer": "Visit the Help Center, browse page-specific FAQs, or contact support at help@checkout.pe for onboarding, integrations, and account questions."
+        }
+      ]
+    },
+    {
+      "slug": "about-us",
+      "route": "/about-us",
+      "badge": "Company",
+      "title": "About CheckOut.pe",
+      "intro": "CheckOut.pe is building India's first non-debt-secured credit layer for MSMEs — helping businesses unlock liquidity from everyday commerce without adding balance-sheet debt.",
+      "sections": [
+        {
+          "title": "Our mission",
+          "body": "We exist to solve India's MSME liquidity leak. Millions of small businesses face delayed receivables, locked working capital, and limited access to fair credit. CheckOut.pe turns verified business activity into usable liquidity through a secure, transparent platform."
+        },
+        {
+          "title": "Who we serve",
+          "body": "From retailers and distributors to service providers and growing brands, we partner with MSMEs that need faster access to capital tied to real business performance — not collateral-heavy lending alone.",
+          "bullets": [
+            "MSMEs seeking working capital without traditional debt burden",
+            "Businesses with recurring receivables and verifiable trade flows",
+            "Enterprises integrating payments, credit, and treasury in one stack"
+          ]
+        },
+        {
+          "title": "Built by CheckOut",
+          "body": "CheckOut.pe is operated by CheckOut Technology Private Limited, headquartered in Gurugram with a registered office in New Delhi. We combine fintech engineering, compliance-first design, and deep MSME understanding."
+        }
+      ],
+      "ctaLabel": "Talk to our team",
+      "ctaRoute": "/contact",
+      "faqs": [
+        {
+          "question": "What is CheckOut.pe?",
+          "answer": "CheckOut.pe is a platform operated by CheckOut Technology Private Limited that helps MSMEs access liquidity and credit layers tied to verified business activity, without relying solely on traditional debt products."
+        },
+        {
+          "question": "Who operates CheckOut.pe?",
+          "answer": "CheckOut.pe is operated by CheckOut Technology Private Limited, with a corporate office in Gurugram and a registered office in New Delhi."
+        },
+        {
+          "question": "Is CheckOut.pe only for large enterprises?",
+          "answer": "No. CheckOut.pe is designed primarily for MSMEs — including retailers, distributors, service providers, and growing digital brands that need working capital and payment tooling."
+        }
+      ]
+    },
+    {
+      "slug": "our-team",
+      "route": "/our-team",
+      "badge": "Company",
+      "title": "Our team",
+      "intro": "A cross-functional team of product builders, credit strategists, compliance experts, and engineers working to make MSME liquidity accessible at scale.",
+      "highlights": [
+        {
+          "title": "Product & Credit",
+          "description": "Designing non-debt-secured credit products grounded in real MSME cash flows."
+        },
+        {
+          "title": "Engineering",
+          "description": "Building secure APIs, dashboards, and integrations for high-volume commerce."
+        },
+        {
+          "title": "Compliance & Risk",
+          "description": "Embedding KYC, fraud monitoring, and regulatory best practices from day one."
+        },
+        {
+          "title": "Customer Success",
+          "description": "Partnering with MSMEs through onboarding, support, and long-term growth."
+        }
+      ],
+      "sections": [
+        {
+          "title": "How we work",
+          "body": "We operate with ownership, clarity, and speed — balancing innovation with the discipline required in regulated financial services."
+        }
+      ],
+      "ctaLabel": "View open roles",
+      "ctaRoute": "/career",
+      "faqs": [
+        {
+          "question": "Where is the CheckOut.pe team based?",
+          "answer": "Our core team operates from Gurugram, with registered presence in New Delhi and collaboration across remote hubs in India."
+        },
+        {
+          "question": "What functions make up the team?",
+          "answer": "Product, credit, engineering, compliance, risk, and customer success teams work together to build and support the platform."
+        },
+        {
+          "question": "How can I connect with the team?",
+          "answer": "You can reach us through the Contact page or by emailing help@checkout.pe for partnerships, support, or career enquiries."
+        }
+      ]
+    },
+    {
+      "slug": "career",
+      "route": "/career",
+      "badge": "Company",
+      "title": "Careers at CheckOut.pe",
+      "intro": "Join us in building infrastructure that unlocks credit and liquidity for India's MSME economy.",
+      "sections": [
+        {
+          "title": "Why join us",
+          "body": "You will work on problems that matter at national scale — credit access, payments, and financial inclusion for millions of businesses.",
+          "bullets": [
+            "High-impact product and engineering challenges",
+            "Compliance-forward fintech environment",
+            "Collaborative team across Gurugram and remote hubs",
+            "Competitive compensation and growth paths"
+          ]
+        },
+        {
+          "title": "Open opportunities",
+          "body": "We are hiring across engineering, product, credit operations, compliance, and customer success. Share your profile and area of interest via our contact form — we review every application."
+        }
+      ],
+      "ctaLabel": "Apply via enquiry",
+      "ctaRoute": "/contact",
+      "faqs": [
+        {
+          "question": "How do I apply for a role at CheckOut.pe?",
+          "answer": "Submit an enquiry through our Contact page with your resume, preferred role, and a brief note on your experience. Our team reviews every application."
+        },
+        {
+          "question": "Do you offer remote roles?",
+          "answer": "Yes. We hire for Gurugram-based and remote-friendly roles depending on the function and team requirements."
+        },
+        {
+          "question": "What kind of roles are you hiring for?",
+          "answer": "We regularly look for talent in engineering, product, credit operations, compliance, and customer success as the platform scales."
+        }
+      ]
+    },
+    {
+      "slug": "why-choose-us",
+      "route": "/why-choose-us",
+      "badge": "Company",
+      "title": "Why choose CheckOut.pe",
+      "intro": "Purpose-built for MSMEs that need liquidity linked to business performance — not another generic lending portal.",
+      "highlights": [
+        {
+          "title": "Non-debt-secured credit layer",
+          "description": "Access liquidity without traditional debt stacking on your balance sheet."
+        },
+        {
+          "title": "MSME-first design",
+          "description": "Workflows, limits, and dashboards tuned for Indian small businesses."
+        },
+        {
+          "title": "Secure & compliant",
+          "description": "KYC, encryption, and audit-ready processes built into the platform."
+        },
+        {
+          "title": "Integrated stack",
+          "description": "Payments, credit insights, and partner integrations in one place."
+        }
+      ],
+      "sections": [
+        {
+          "title": "The CheckOut difference",
+          "body": "We combine commerce data, credit intelligence, and operational tooling so MSMEs can move from cash-strapped to cash-confident — with transparency at every step."
+        }
+      ],
+      "ctaLabel": "Get started",
+      "ctaRoute": "/login",
+      "faqs": [
+        {
+          "question": "How is CheckOut.pe different from a traditional lender?",
+          "answer": "We focus on a non-debt-secured credit layer linked to verified commerce activity, combined with payments and liquidity tooling built specifically for MSME workflows."
+        },
+        {
+          "question": "Is the platform secure and compliant?",
+          "answer": "Yes. KYC, encryption, fraud monitoring, and audit-ready processes are embedded in onboarding, transactions, and ongoing operations."
+        },
+        {
+          "question": "Can I integrate CheckOut.pe with my existing systems?",
+          "answer": "Yes. We offer APIs and integration support for commerce, accounting, and banking workflows. Visit our Integrations page to learn more."
+        }
+      ]
+    },
+    {
+      "slug": "manifesto",
+      "route": "/manifesto",
+      "badge": "Company",
+      "title": "Our manifesto",
+      "intro": "The principles that guide how we build, partner, and serve MSMEs across India.",
+      "sections": [
+        {
+          "title": "Liquidity is a right, not a privilege",
+          "body": "Every viable MSME deserves access to working capital tied to real business activity — not arbitrary gatekeeping."
+        },
+        {
+          "title": "Transparency over complexity",
+          "body": "Credit, fees, and timelines must be clear. We reject hidden terms and opaque structures."
+        },
+        {
+          "title": "Security without compromise",
+          "body": "Customer data, funds, and identities are protected with enterprise-grade controls."
+        },
+        {
+          "title": "Partnership, not extraction",
+          "body": "We grow when MSMEs grow. Our success is measured by their sustained liquidity health."
+        }
+      ],
+      "faqs": [
+        {
+          "question": "What values guide CheckOut.pe?",
+          "answer": "Liquidity access, transparency, security, and long-term partnership with MSMEs — not short-term extraction — guide every product and policy decision."
+        },
+        {
+          "question": "Does CheckOut.pe publish hidden fees?",
+          "answer": "No. We believe fees, timelines, and credit terms should be clear upfront so businesses can make informed decisions."
+        },
+        {
+          "question": "How does CheckOut.pe treat customer data?",
+          "answer": "Customer and business data is handled with strict security controls and in line with applicable privacy and regulatory requirements."
+        }
+      ]
+    },
+    {
+      "slug": "customers",
+      "route": "/customers",
+      "badge": "Company",
+      "title": "Our customers",
+      "intro": "MSMEs across retail, distribution, services, and digital commerce rely on CheckOut.pe for smarter liquidity and credit access.",
+      "sections": [
+        {
+          "title": "Who we partner with",
+          "body": "Our customers span fast-growing D2C brands, regional distributors, franchise operators, and service businesses managing recurring receivables.",
+          "bullets": [
+            "Retail & e-commerce MSMEs",
+            "B2B distributors and wholesalers",
+            "Professional services firms",
+            "Emerging brands scaling working capital needs"
+          ]
+        },
+        {
+          "title": "Outcomes we deliver",
+          "body": "Faster access to liquidity, improved cash-flow visibility, and credit layers aligned to verified business performance."
+        }
+      ],
+      "ctaLabel": "Read testimonials",
+      "ctaRoute": "/testimonials",
+      "faqs": [
+        {
+          "question": "Which industries do your customers come from?",
+          "answer": "Our customers include retail, distribution, professional services, D2C brands, and other MSME segments with recurring receivables or payment flows."
+        },
+        {
+          "question": "Do you share customer success stories publicly?",
+          "answer": "Selected case studies and testimonials are published on our website. Specific customer details are shared only with consent."
+        },
+        {
+          "question": "Can my business become a CheckOut.pe customer?",
+          "answer": "If you are an MSME with verifiable business activity and meet onboarding requirements, you can apply via Get Started or Contact Support."
+        }
+      ]
+    },
+    {
+      "slug": "testimonials",
+      "route": "/testimonials",
+      "badge": "Company",
+      "title": "Testimonials",
+      "intro": "What MSME leaders and operators say about working with CheckOut.pe.",
+      "highlights": [
+        {
+          "title": "David M., Product Lead",
+          "description": "\"CheckOut gave us visibility into receivables we never had before — and liquidity when we needed it most.\""
+        },
+        {
+          "title": "Sofia K., Marketing Director",
+          "description": "\"Onboarding was seamless. The support team understands MSME cash-flow challenges deeply.\""
+        },
+        {
+          "title": "Jessica R., Operations Manager",
+          "description": "\"This platform changed how we manage working capital. Intuitive, reliable, and built for real businesses.\""
+        }
+      ],
+      "sections": [
+        {
+          "title": "Trusted by growing teams",
+          "body": "From early adopters to scaling enterprises, customers value our combination of credit access, transparency, and responsive support."
+        }
+      ],
+      "ctaLabel": "Become a customer",
+      "ctaRoute": "/contact",
+      "faqs": [
+        {
+          "question": "Are testimonials from real customers?",
+          "answer": "Yes. Testimonials reflect feedback from MSME operators and leaders who use or have evaluated CheckOut.pe for liquidity and payment needs."
+        },
+        {
+          "question": "Can I share my experience with CheckOut.pe?",
+          "answer": "We welcome feedback from customers. Contact us at help@checkout.pe if you would like to share your story for review."
+        },
+        {
+          "question": "Where can I read detailed case studies?",
+          "answer": "Visit our Case Studies page for longer-form examples of how businesses use CheckOut.pe in practice."
+        }
+      ]
+    },
+    {
+      "slug": "case-studies",
+      "route": "/case-studies",
+      "badge": "Company",
+      "title": "Case studies",
+      "intro": "Real-world examples of how MSMEs use CheckOut.pe to unlock liquidity and streamline operations.",
+      "sections": [
+        {
+          "title": "Regional distributor — 40% faster receivable cycles",
+          "body": "A Gurugram-based distributor integrated CheckOut payment flows and credit insights to reduce average collection time and stabilize monthly working capital."
+        },
+        {
+          "title": "D2C brand — seasonal inventory without debt stress",
+          "body": "A growing consumer brand used CheckOut's non-debt-secured credit layer to fund festival-season inventory while keeping balance-sheet flexibility."
+        },
+        {
+          "title": "Services MSME — predictable cash flow",
+          "body": "A professional services firm linked recurring client billing to CheckOut dashboards, improving forecast accuracy and liquidity planning."
+        }
+      ],
+      "ctaLabel": "Discuss your use case",
+      "ctaRoute": "/contact",
+      "faqs": [
+        {
+          "question": "Are these case studies based on real outcomes?",
+          "answer": "Case studies are illustrative examples based on common MSME use cases on the platform. Specific metrics may vary by customer and period."
+        },
+        {
+          "question": "Can CheckOut.pe create a case study for my business?",
+          "answer": "We may feature customers with their approval. Reach out via Contact Support if you are interested in collaborating on a success story."
+        },
+        {
+          "question": "How do I explore a similar use case for my business?",
+          "answer": "Submit an enquiry on the Contact page describing your business model, and our team will suggest relevant platform capabilities."
+        }
+      ]
+    },
+    {
+      "slug": "services",
+      "route": "/services",
+      "badge": "Company",
+      "title": "Our services",
+      "intro": "End-to-end offerings for MSMEs — from payments and credit to compliance-ready onboarding.",
+      "highlights": [
+        {
+          "title": "Credit & liquidity",
+          "description": "Non-debt-secured credit layers tied to verified commerce activity."
+        },
+        {
+          "title": "Payments & collections",
+          "description": "Secure payment aggregation, payouts, and receivables tooling."
+        },
+        {
+          "title": "Onboarding & KYC",
+          "description": "Merchant onboarding aligned with RBI and partner bank requirements."
+        },
+        {
+          "title": "Advisory & support",
+          "description": "Dedicated guidance for integration, limits, and operational best practices."
+        }
+      ],
+      "sections": [
+        {
+          "title": "How we engage",
+          "body": "We work with MSMEs through platform access, API integrations, and partner-led deployments — tailored to your scale and compliance needs."
+        }
+      ],
+      "ctaLabel": "Explore features",
+      "ctaRoute": "/features",
+      "faqs": [
+        {
+          "question": "What services does CheckOut.pe provide?",
+          "answer": "We offer credit and liquidity solutions, payment aggregation and payouts, merchant onboarding/KYC, and integration support for MSMEs."
+        },
+        {
+          "question": "Do you provide custom enterprise deployments?",
+          "answer": "Yes. Larger MSMEs and partners can discuss tailored integrations and service levels through our contact channels."
+        },
+        {
+          "question": "Is support included with platform access?",
+          "answer": "Yes. Customer success and support channels are available for onboarding, operational questions, and integration assistance."
+        }
+      ]
+    },
+    {
+      "slug": "use-cases",
+      "route": "/use-cases",
+      "badge": "Company",
+      "title": "Use cases",
+      "intro": "Practical scenarios where CheckOut.pe delivers measurable liquidity and credit outcomes.",
+      "sections": [
+        {
+          "title": "Working capital for inventory",
+          "body": "Fund stock purchases ahead of demand spikes without taking on traditional term debt."
+        },
+        {
+          "title": "Receivables acceleration",
+          "body": "Bridge the gap between invoicing and collection with credit linked to verified receivables."
+        },
+        {
+          "title": "Multi-location operations",
+          "body": "Centralize payment flows and liquidity visibility across branches and franchises."
+        },
+        {
+          "title": "Platform & marketplace sellers",
+          "body": "Connect marketplace settlements to credit limits and treasury dashboards in one view."
+        }
+      ],
+      "ctaLabel": "See integrations",
+      "ctaRoute": "/integrations",
+      "faqs": [
+        {
+          "question": "Which use case fits a distributor business?",
+          "answer": "Distributors often benefit from receivables acceleration and working capital for inventory cycles. See our case studies for similar examples."
+        },
+        {
+          "question": "Can marketplace sellers use CheckOut.pe?",
+          "answer": "Yes. Platform and marketplace sellers can connect settlement flows to liquidity dashboards and credit layers where eligible."
+        },
+        {
+          "question": "How do I identify the right use case for my MSME?",
+          "answer": "Contact our team with your cash-flow pattern, receivables cycle, and growth plans — we will map the best starting point on the platform."
+        }
+      ]
+    },
+    {
+      "slug": "features",
+      "route": "/features",
+      "badge": "Platform",
+      "title": "Platform features",
+      "intro": "Everything MSMEs need to manage liquidity, credit, and commerce in one secure platform.",
+      "highlights": [
+        {
+          "title": "Live dashboard",
+          "description": "Real-time view of receivables, limits, settlements, and cash-flow signals."
+        },
+        {
+          "title": "Credit intelligence",
+          "description": "Limits and recommendations based on verified business activity."
+        },
+        {
+          "title": "Payment tools",
+          "description": "Collections, payouts, and reconciliation built for MSME workflows."
+        },
+        {
+          "title": "Admin & controls",
+          "description": "Role-based access, audit logs, and configurable approval flows."
+        }
+      ],
+      "sections": [
+        {
+          "title": "Built for scale",
+          "body": "From single-location shops to multi-city operators, CheckOut.pe scales with your transaction volume and compliance requirements."
+        }
+      ],
+      "ctaLabel": "Get started",
+      "ctaRoute": "/login",
+      "faqs": [
+        {
+          "question": "What can I do from the CheckOut dashboard?",
+          "answer": "Monitor receivables, settlements, credit limits, and key cash-flow signals in one place, with role-based controls for your team."
+        },
+        {
+          "question": "Does CheckOut.pe support API access?",
+          "answer": "Yes. REST APIs and webhooks are available for payments, status updates, and integration with your commerce or ERP stack."
+        },
+        {
+          "question": "Are admin and audit features available?",
+          "answer": "Yes. The platform includes role-based access, activity visibility, and controls suited to MSME and partner compliance needs."
+        }
+      ]
+    },
+    {
+      "slug": "dicgc-insurance",
+      "route": "/dicgc-insurance",
+      "badge": "Platform",
+      "title": "DICGC insurance",
+      "intro": "Eligible deposits with partner banks may be protected under the Deposit Insurance and Credit Guarantee Corporation (DICGC) scheme, subject to applicable limits and conditions.",
+      "sections": [
+        {
+          "title": "What is DICGC?",
+          "body": "DICGC is a subsidiary of the Reserve Bank of India that provides deposit insurance for eligible bank deposits in India, within prescribed limits set by regulation."
+        },
+        {
+          "title": "Coverage overview",
+          "body": "Deposits held with DICGC-member banks may be insured up to the limit notified by DICGC (currently ₹5 lakh per depositor per bank for eligible accounts, subject to change). Always confirm coverage with your bank.",
+          "bullets": [
+            "Applies to eligible deposits with DICGC-insured banks",
+            "Coverage limits are defined by DICGC and RBI guidelines",
+            "CheckOut.pe surfaces partner bank protections where applicable"
+          ]
+        },
+        {
+          "title": "Important note",
+          "body": "Insurance applicability depends on the partner bank, account type, and regulatory framework. CheckOut.pe does not itself provide deposit insurance — coverage is provided by DICGC through member banks where eligible."
+        }
+      ],
+      "ctaLabel": "Contact support",
+      "ctaRoute": "/contact",
+      "faqs": [
+        {
+          "question": "Does CheckOut.pe provide deposit insurance directly?",
+          "answer": "No. Deposit insurance, where applicable, is provided by DICGC through eligible member banks — not by CheckOut.pe itself."
+        },
+        {
+          "question": "What is the current DICGC coverage limit?",
+          "answer": "Eligible deposits with DICGC-insured banks may be covered up to the limit notified by DICGC (currently ₹5 lakh per depositor per bank, subject to regulatory change)."
+        },
+        {
+          "question": "How do I confirm insurance for my deposits?",
+          "answer": "Confirm coverage, account type, and limits directly with your partner bank, as eligibility depends on bank membership and account classification."
+        }
+      ]
+    },
+    {
+      "slug": "integrations",
+      "route": "/integrations",
+      "badge": "Platform",
+      "title": "Integrations",
+      "intro": "Connect CheckOut.pe with your existing commerce, accounting, and banking stack.",
+      "highlights": [
+        {
+          "title": "REST APIs",
+          "description": "Documented endpoints for payments, credit status, and webhook events."
+        },
+        {
+          "title": "Accounting tools",
+          "description": "Export and sync flows compatible with popular MSME accounting workflows."
+        },
+        {
+          "title": "E-commerce & ERP",
+          "description": "Plugins and custom integrations for storefronts and back-office systems."
+        },
+        {
+          "title": "Bank & partner rails",
+          "description": "Connections to acquiring banks, payout partners, and verification services."
+        }
+      ],
+      "sections": [
+        {
+          "title": "Developer-friendly",
+          "body": "Sandbox access, encryption keys, and integration support help your team go live quickly and securely."
+        }
+      ],
+      "ctaLabel": "Request API access",
+      "ctaRoute": "/contact",
+      "faqs": [
+        {
+          "question": "What integration options are available?",
+          "answer": "REST APIs, webhooks, and partner-led connectors for commerce platforms, accounting workflows, and banking rails."
+        },
+        {
+          "question": "Is there a sandbox for developers?",
+          "answer": "Sandbox and documentation access can be requested through Contact Support or your onboarding representative."
+        },
+        {
+          "question": "How long does a typical integration take?",
+          "answer": "Timelines depend on scope — simple API integrations may go live in days, while multi-system ERP deployments can take longer with phased rollout."
+        }
+      ]
+    },
+    {
+      "slug": "help-center",
+      "route": "/help-center",
+      "badge": "Platform",
+      "title": "Help center",
+      "intro": "Guides, FAQs, and resources to help you get the most from CheckOut.pe.",
+      "sections": [
+        {
+          "title": "Getting started",
+          "body": "Learn how to complete KYC, activate services, and navigate your CheckOut dashboard.",
+          "bullets": [
+            "Account registration and merchant onboarding",
+            "KYC document checklist",
+            "Activating payments and credit services"
+          ]
+        },
+        {
+          "title": "Account & billing",
+          "body": "Understand limits, settlements, fees, and how to update your business profile."
+        },
+        {
+          "title": "Security & compliance",
+          "body": "Best practices for protecting login credentials, API keys, and customer data."
+        },
+        {
+          "title": "Need more help?",
+          "body": "Our support team is available for product enquiries, integration questions, and account issues."
+        }
+      ],
+      "ctaLabel": "Contact support",
+      "ctaRoute": "/contact",
+      "faqs": [
+        {
+          "question": "How do I complete merchant onboarding?",
+          "answer": "Register on CheckOut.pe, submit KYC documents as prompted, accept applicable agreements, and wait for verification before activating services."
+        },
+        {
+          "question": "Where can I find document requirements for KYC?",
+          "answer": "KYC requirements follow RBI and partner bank guidelines. Our support team will share the latest checklist during onboarding."
+        },
+        {
+          "question": "How do I reach support for an urgent issue?",
+          "answer": "Email help@checkout.pe or use the Contact Support page. Include your registered business name and a brief description of the issue."
+        }
+      ]
+    },
+    {
+      "slug": "contact",
+      "route": "/contact",
+      "badge": "Support",
+      "title": "Contact",
+      "intro": "Get in touch with the CheckOut.pe team.",
+      "sections": [],
+      "faqs": [
+        {
+          "question": "What is the best way to reach CheckOut.pe?",
+          "answer": "Use the enquiry form on this page, email help@checkout.pe, or call +91 9810160596 during business hours."
+        },
+        {
+          "question": "What are your office addresses?",
+          "answer": "Registered office: F-1/120 MIG Flat-20-D, G-8, Rajouri Garden, Hari Nagar (West Delhi), New Delhi 110064. Corporate office: Ground Floor, MGF Metropolis Mall, Mehrauli-Gurgaon Road, Gurugram 122002."
+        },
+        {
+          "question": "How soon will I receive a response to my enquiry?",
+          "answer": "Our team typically responds within one to two business days. You will also receive an email confirmation when your enquiry is submitted."
+        }
+      ]
+    },
+    {
+      "slug": "fd-calculator",
+      "route": "/fd-calculator",
+      "badge": "Platform",
+      "title": "FD Calculator",
+      "intro": "Calculate fixed deposit returns with bank presets.",
+      "sections": [],
+      "faqs": [
+        {
+          "question": "How is FD interest calculated on this page?",
+          "answer": "Calculations follow bank FD conventions like RBL Bank: Cumulative uses quarterly compounding; Quarterly and Monthly payout use simple interest with periodic payouts and principal returned at maturity."
+        },
+        {
+          "question": "What is the difference between Normal FD and Tax Saver?",
+          "answer": "Normal FD supports flexible tenure (7 days to 120 months). Tax Saver FD has a fixed 5-year lock-in and a maximum deposit of ₹1.5 lakh, eligible for Section 80C deduction."
+        },
+        {
+          "question": "How does tenure work with Years, Months, and Days?",
+          "answer": "Tenure is the sum of all three fields (365 days per year, 30 days per month). Minimum total tenure is 7 days; maximum is 120 months."
+        },
+        {
+          "question": "What is the difference between Lumpsum, Monthly, and Daily investment?",
+          "answer": "Lumpsum invests once at the start. Monthly and Daily invest the same amount on a recurring schedule; each deposit earns interest for the remaining tenure. Cumulative mode uses quarterly compounding per deposit; Quarterly and Monthly payout use simple interest per deposit."
+        },
+        {
+          "question": "Are senior citizen rates included?",
+          "answer": "Yes. Toggle senior citizen to apply higher rates when using bank presets, or enter a custom annual rate manually."
+        }
+      ]
+    },
+    {
+      "slug": "pitch-deck",
+      "route": "/pitch-deck",
+      "badge": "Investors",
+      "title": "Pitch deck",
+      "intro": "Investor pitch deck for CheckOut.pe.",
+      "sections": [],
+      "faqs": [
+        {
+          "question": "What is CheckOut.pe?",
+          "answer": "CheckOut.pe is a non-debt-secured credit platform for Indian MSMEs. Businesses deposit operational cash into bank FDs (earning up to ~8% p.a.), get an electronic lien, and unlock a RuPay credit line of up to 85–90% of the deposit — so cash earns interest while remaining usable for expenses."
+        },
+        {
+          "question": "Who is the product built for?",
+          "answer": "MSMEs — retailers, distributors, freelancers, and New-to-Credit (NTC) businesses that keep operational float idle in current accounts and struggle to access affordable working capital without income proof or heavy underwriting."
+        },
+        {
+          "question": "What problem does CheckOut.pe solve?",
+          "answer": "India's ~63 million MSMEs park an average of about ₹19,000 in idle operational cash buffers, earning 0% while waiting. When cash runs out, emergency credit often costs 18–36%. CheckOut.pe makes that float earn returns and unlock credit at the same time."
+        },
+        {
+          "question": "How does the product work?",
+          "answer": "1) MSME buys a listed bank FD via UPI. 2) Funds earn interest (up to ~8% p.a.) plus deals/rewards. 3) An electronic bank lien is placed. 4) A RuPay credit card/UPI credit line is issued for ~85–90% of the deposit for operational spend, repayable in ~30 days, while building CIBIL."
+        },
+        {
+          "question": "Is this debt-secured lending?",
+          "answer": "No. Credit is backed by an electronic lien on the user’s own bank FD deposit — not traditional collateral paperwork or CIBIL-first underwriting. Approval is automatic because the deposit is the collateral."
+        },
+        {
+          "question": "What is the fundraising ask?",
+          "answer": "CheckOut.pe is raising a USD 600K Pre-Seed round, with an 18-month path toward Series A, targeting India’s ~63 Mn MSMEs. By 2030 the vision is to become the default financial OS for 5 million MSMEs and unlock ~₹37,500 Crore in previously idle capital."
+        },
+        {
+          "question": "How does CheckOut.pe make money?",
+          "answer": "Revenue includes AUM sourcing/retainer fees (~0.35–1.0% p.a.), B2B interchange on RuPay credit spend (~0.75–1.0% per txn), and premium SaaS subscriptions (~₹999/mo) for credit enhancement and value-added services. Unit economics target ~₹800 CAC vs ~₹18,000 LTV (~22.5x)."
+        },
+        {
+          "question": "How will CheckOut.pe distribute?",
+          "answer": "Through MSME associations, FMCG distributor/retailer networks, CA & accountant networks, and B2B embeds into tools MSMEs already use (e.g. Tally, MARG, Zoho Books, Vyapar) — going where MSMEs already trust."
+        },
+        {
+          "question": "How is CheckOut.pe different from banks, NBFCs, and neo-banks?",
+          "answer": "Traditional banks offer credit but little/no interest on operational cash. NBFCs offer credit without returns on float. Neo-banks often focus on consumers with limited MSME operational credit. CheckOut.pe uniquely combines high interest on float with high credit access in one product."
+        },
+        {
+          "question": "How do I connect with the founding team?",
+          "answer": "Use Connect to Founder in the pitch deck sidebar to share your investor name, email, mobile, fund name, and message. You can also reach niraj@checkout.pe or +91 98101 60596 on The Ask slide."
+        }
+      ]
+    },
+    {
+      "slug": "privacy-policy",
+      "route": "/privacy-policy",
+      "badge": "Legal",
+      "title": "Privacy policy",
+      "intro": "How CheckOut.pe handles personal data.",
+      "sections": [],
+      "faqs": [
+        {
+          "question": "Who is the data controller for CheckOut.pe?",
+          "answer": "CheckOut Technology Private Limited operates CheckOut.pe and is responsible for processing personal data as described in the Privacy Policy."
+        },
+        {
+          "question": "How can I exercise my privacy rights?",
+          "answer": "Contact help@checkout.pe with your request. We will respond in accordance with applicable law and our policy timelines."
+        },
+        {
+          "question": "Does CheckOut.pe share data with third parties?",
+          "answer": "We may share data with service providers, partners, and authorities where required for platform operation and legal compliance, as detailed in the policy."
+        }
+      ]
+    },
+    {
+      "slug": "terms-and-conditions",
+      "route": "/terms-and-conditions",
+      "badge": "Legal",
+      "title": "Terms and conditions",
+      "intro": "Terms governing use of CheckOut.pe.",
+      "sections": [],
+      "faqs": [
+        {
+          "question": "Who should read the Terms & Conditions?",
+          "answer": "Any merchant, user, or partner accessing CheckOut.pe services should read and accept the Terms before using the platform."
+        },
+        {
+          "question": "Can terms change over time?",
+          "answer": "Yes. We may update terms to reflect regulatory, product, or operational changes. The last updated date is shown at the top of the page."
+        },
+        {
+          "question": "Where can I ask questions about specific clauses?",
+          "answer": "Email help@checkout.pe or use Contact Support for clarification on terms, agreements, or onboarding requirements."
+        }
+      ]
+    },
+    {
+      "slug": "login",
+      "route": "/login",
+      "badge": "Account",
+      "title": "Login",
+      "intro": "Sign in to CheckOut.pe.",
+      "sections": [],
+      "faqs": []
+    },
+    {
+      "slug": "admin",
+      "route": "/admin",
+      "badge": "Admin",
+      "title": "Website CMS Admin",
+      "intro": "Manage website content.",
+      "sections": [],
+      "faqs": []
+    }
+  ],
+  "allFaqs": [
+    {
+      "pageSlug": "about-us",
+      "question": "What is CheckOut.pe?",
+      "answer": "CheckOut.pe is a platform operated by CheckOut Technology Private Limited that helps MSMEs access liquidity and credit layers tied to verified business activity, without relying solely on traditional debt products.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "about-us",
+      "question": "Who operates CheckOut.pe?",
+      "answer": "CheckOut.pe is operated by CheckOut Technology Private Limited, with a corporate office in Gurugram and a registered office in New Delhi.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "about-us",
+      "question": "Is CheckOut.pe only for large enterprises?",
+      "answer": "No. CheckOut.pe is designed primarily for MSMEs — including retailers, distributors, service providers, and growing digital brands that need working capital and payment tooling.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "our-team",
+      "question": "Where is the CheckOut.pe team based?",
+      "answer": "Our core team operates from Gurugram, with registered presence in New Delhi and collaboration across remote hubs in India.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "our-team",
+      "question": "What functions make up the team?",
+      "answer": "Product, credit, engineering, compliance, risk, and customer success teams work together to build and support the platform.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "our-team",
+      "question": "How can I connect with the team?",
+      "answer": "You can reach us through the Contact page or by emailing help@checkout.pe for partnerships, support, or career enquiries.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "career",
+      "question": "How do I apply for a role at CheckOut.pe?",
+      "answer": "Submit an enquiry through our Contact page with your resume, preferred role, and a brief note on your experience. Our team reviews every application.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "career",
+      "question": "Do you offer remote roles?",
+      "answer": "Yes. We hire for Gurugram-based and remote-friendly roles depending on the function and team requirements.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "career",
+      "question": "What kind of roles are you hiring for?",
+      "answer": "We regularly look for talent in engineering, product, credit operations, compliance, and customer success as the platform scales.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "why-choose-us",
+      "question": "How is CheckOut.pe different from a traditional lender?",
+      "answer": "We focus on a non-debt-secured credit layer linked to verified commerce activity, combined with payments and liquidity tooling built specifically for MSME workflows.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "why-choose-us",
+      "question": "Is the platform secure and compliant?",
+      "answer": "Yes. KYC, encryption, fraud monitoring, and audit-ready processes are embedded in onboarding, transactions, and ongoing operations.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "why-choose-us",
+      "question": "Can I integrate CheckOut.pe with my existing systems?",
+      "answer": "Yes. We offer APIs and integration support for commerce, accounting, and banking workflows. Visit our Integrations page to learn more.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "manifesto",
+      "question": "What values guide CheckOut.pe?",
+      "answer": "Liquidity access, transparency, security, and long-term partnership with MSMEs — not short-term extraction — guide every product and policy decision.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "manifesto",
+      "question": "Does CheckOut.pe publish hidden fees?",
+      "answer": "No. We believe fees, timelines, and credit terms should be clear upfront so businesses can make informed decisions.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "manifesto",
+      "question": "How does CheckOut.pe treat customer data?",
+      "answer": "Customer and business data is handled with strict security controls and in line with applicable privacy and regulatory requirements.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "customers",
+      "question": "Which industries do your customers come from?",
+      "answer": "Our customers include retail, distribution, professional services, D2C brands, and other MSME segments with recurring receivables or payment flows.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "customers",
+      "question": "Do you share customer success stories publicly?",
+      "answer": "Selected case studies and testimonials are published on our website. Specific customer details are shared only with consent.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "customers",
+      "question": "Can my business become a CheckOut.pe customer?",
+      "answer": "If you are an MSME with verifiable business activity and meet onboarding requirements, you can apply via Get Started or Contact Support.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "testimonials",
+      "question": "Are testimonials from real customers?",
+      "answer": "Yes. Testimonials reflect feedback from MSME operators and leaders who use or have evaluated CheckOut.pe for liquidity and payment needs.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "testimonials",
+      "question": "Can I share my experience with CheckOut.pe?",
+      "answer": "We welcome feedback from customers. Contact us at help@checkout.pe if you would like to share your story for review.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "testimonials",
+      "question": "Where can I read detailed case studies?",
+      "answer": "Visit our Case Studies page for longer-form examples of how businesses use CheckOut.pe in practice.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "case-studies",
+      "question": "Are these case studies based on real outcomes?",
+      "answer": "Case studies are illustrative examples based on common MSME use cases on the platform. Specific metrics may vary by customer and period.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "case-studies",
+      "question": "Can CheckOut.pe create a case study for my business?",
+      "answer": "We may feature customers with their approval. Reach out via Contact Support if you are interested in collaborating on a success story.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "case-studies",
+      "question": "How do I explore a similar use case for my business?",
+      "answer": "Submit an enquiry on the Contact page describing your business model, and our team will suggest relevant platform capabilities.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "services",
+      "question": "What services does CheckOut.pe provide?",
+      "answer": "We offer credit and liquidity solutions, payment aggregation and payouts, merchant onboarding/KYC, and integration support for MSMEs.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "services",
+      "question": "Do you provide custom enterprise deployments?",
+      "answer": "Yes. Larger MSMEs and partners can discuss tailored integrations and service levels through our contact channels.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "services",
+      "question": "Is support included with platform access?",
+      "answer": "Yes. Customer success and support channels are available for onboarding, operational questions, and integration assistance.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "use-cases",
+      "question": "Which use case fits a distributor business?",
+      "answer": "Distributors often benefit from receivables acceleration and working capital for inventory cycles. See our case studies for similar examples.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "use-cases",
+      "question": "Can marketplace sellers use CheckOut.pe?",
+      "answer": "Yes. Platform and marketplace sellers can connect settlement flows to liquidity dashboards and credit layers where eligible.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "use-cases",
+      "question": "How do I identify the right use case for my MSME?",
+      "answer": "Contact our team with your cash-flow pattern, receivables cycle, and growth plans — we will map the best starting point on the platform.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "features",
+      "question": "What can I do from the CheckOut dashboard?",
+      "answer": "Monitor receivables, settlements, credit limits, and key cash-flow signals in one place, with role-based controls for your team.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "features",
+      "question": "Does CheckOut.pe support API access?",
+      "answer": "Yes. REST APIs and webhooks are available for payments, status updates, and integration with your commerce or ERP stack.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "features",
+      "question": "Are admin and audit features available?",
+      "answer": "Yes. The platform includes role-based access, activity visibility, and controls suited to MSME and partner compliance needs.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "dicgc-insurance",
+      "question": "Does CheckOut.pe provide deposit insurance directly?",
+      "answer": "No. Deposit insurance, where applicable, is provided by DICGC through eligible member banks — not by CheckOut.pe itself.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "dicgc-insurance",
+      "question": "What is the current DICGC coverage limit?",
+      "answer": "Eligible deposits with DICGC-insured banks may be covered up to the limit notified by DICGC (currently ₹5 lakh per depositor per bank, subject to regulatory change).",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "dicgc-insurance",
+      "question": "How do I confirm insurance for my deposits?",
+      "answer": "Confirm coverage, account type, and limits directly with your partner bank, as eligibility depends on bank membership and account classification.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "integrations",
+      "question": "What integration options are available?",
+      "answer": "REST APIs, webhooks, and partner-led connectors for commerce platforms, accounting workflows, and banking rails.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "integrations",
+      "question": "Is there a sandbox for developers?",
+      "answer": "Sandbox and documentation access can be requested through Contact Support or your onboarding representative.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "integrations",
+      "question": "How long does a typical integration take?",
+      "answer": "Timelines depend on scope — simple API integrations may go live in days, while multi-system ERP deployments can take longer with phased rollout.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "help-center",
+      "question": "How do I complete merchant onboarding?",
+      "answer": "Register on CheckOut.pe, submit KYC documents as prompted, accept applicable agreements, and wait for verification before activating services.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "help-center",
+      "question": "Where can I find document requirements for KYC?",
+      "answer": "KYC requirements follow RBI and partner bank guidelines. Our support team will share the latest checklist during onboarding.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "help-center",
+      "question": "How do I reach support for an urgent issue?",
+      "answer": "Email help@checkout.pe or use the Contact Support page. Include your registered business name and a brief description of the issue.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "contact",
+      "question": "What is the best way to reach CheckOut.pe?",
+      "answer": "Use the enquiry form on this page, email help@checkout.pe, or call +91 9810160596 during business hours.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "contact",
+      "question": "What are your office addresses?",
+      "answer": "Registered office: F-1/120 MIG Flat-20-D, G-8, Rajouri Garden, Hari Nagar (West Delhi), New Delhi 110064. Corporate office: Ground Floor, MGF Metropolis Mall, Mehrauli-Gurgaon Road, Gurugram 122002.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "contact",
+      "question": "How soon will I receive a response to my enquiry?",
+      "answer": "Our team typically responds within one to two business days. You will also receive an email confirmation when your enquiry is submitted.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "fd-calculator",
+      "question": "How is FD interest calculated on this page?",
+      "answer": "Calculations follow bank FD conventions like RBL Bank: Cumulative uses quarterly compounding; Quarterly and Monthly payout use simple interest with periodic payouts and principal returned at maturity.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "fd-calculator",
+      "question": "What is the difference between Normal FD and Tax Saver?",
+      "answer": "Normal FD supports flexible tenure (7 days to 120 months). Tax Saver FD has a fixed 5-year lock-in and a maximum deposit of ₹1.5 lakh, eligible for Section 80C deduction.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "fd-calculator",
+      "question": "How does tenure work with Years, Months, and Days?",
+      "answer": "Tenure is the sum of all three fields (365 days per year, 30 days per month). Minimum total tenure is 7 days; maximum is 120 months.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "fd-calculator",
+      "question": "What is the difference between Lumpsum, Monthly, and Daily investment?",
+      "answer": "Lumpsum invests once at the start. Monthly and Daily invest the same amount on a recurring schedule; each deposit earns interest for the remaining tenure. Cumulative mode uses quarterly compounding per deposit; Quarterly and Monthly payout use simple interest per deposit.",
+      "sortOrder": 40
+    },
+    {
+      "pageSlug": "fd-calculator",
+      "question": "Are senior citizen rates included?",
+      "answer": "Yes. Toggle senior citizen to apply higher rates when using bank presets, or enter a custom annual rate manually.",
+      "sortOrder": 50
+    },
+    {
+      "pageSlug": "privacy-policy",
+      "question": "Who is the data controller for CheckOut.pe?",
+      "answer": "CheckOut Technology Private Limited operates CheckOut.pe and is responsible for processing personal data as described in the Privacy Policy.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "privacy-policy",
+      "question": "How can I exercise my privacy rights?",
+      "answer": "Contact help@checkout.pe with your request. We will respond in accordance with applicable law and our policy timelines.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "privacy-policy",
+      "question": "Does CheckOut.pe share data with third parties?",
+      "answer": "We may share data with service providers, partners, and authorities where required for platform operation and legal compliance, as detailed in the policy.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "terms-and-conditions",
+      "question": "Who should read the Terms & Conditions?",
+      "answer": "Any merchant, user, or partner accessing CheckOut.pe services should read and accept the Terms before using the platform.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "terms-and-conditions",
+      "question": "Can terms change over time?",
+      "answer": "Yes. We may update terms to reflect regulatory, product, or operational changes. The last updated date is shown at the top of the page.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "terms-and-conditions",
+      "question": "Where can I ask questions about specific clauses?",
+      "answer": "Email help@checkout.pe or use Contact Support for clarification on terms, agreements, or onboarding requirements.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "home",
+      "question": "What is CheckOut.pe?",
+      "answer": "CheckOut.pe is an MSME-focused platform by CheckOut Technology Private Limited that combines payments, credit intelligence, and liquidity tools to help businesses manage cash flow without relying only on traditional debt.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "home",
+      "question": "Who can use CheckOut.pe?",
+      "answer": "Registered MSMEs — including retailers, distributors, service providers, and digital brands — that complete merchant onboarding and KYC can access platform services.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "home",
+      "question": "How do I get started?",
+      "answer": "Click Get Started to sign in or register, complete KYC, and activate the services you need. You can also submit an enquiry on our Contact page for a guided walkthrough.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "home",
+      "question": "Is my business data secure?",
+      "answer": "Yes. CheckOut.pe uses encryption, access controls, and compliance processes aligned with RBI and partner bank requirements to protect merchant and customer data.",
+      "sortOrder": 40
+    },
+    {
+      "pageSlug": "home",
+      "question": "Where can I get help?",
+      "answer": "Visit the Help Center, browse page-specific FAQs, or contact support at help@checkout.pe for onboarding, integrations, and account questions.",
+      "sortOrder": 50
+    },
+    {
+      "pageSlug": "pitch-deck",
+      "question": "What is CheckOut.pe?",
+      "answer": "CheckOut.pe is a non-debt-secured credit platform for Indian MSMEs. Businesses deposit operational cash into bank FDs (earning up to ~8% p.a.), get an electronic lien, and unlock a RuPay credit line of up to 85–90% of the deposit — so cash earns interest while remaining usable for expenses.",
+      "sortOrder": 10
+    },
+    {
+      "pageSlug": "pitch-deck",
+      "question": "Who is the product built for?",
+      "answer": "MSMEs — retailers, distributors, freelancers, and New-to-Credit (NTC) businesses that keep operational float idle in current accounts and struggle to access affordable working capital without income proof or heavy underwriting.",
+      "sortOrder": 20
+    },
+    {
+      "pageSlug": "pitch-deck",
+      "question": "What problem does CheckOut.pe solve?",
+      "answer": "India's ~63 million MSMEs park an average of about ₹19,000 in idle operational cash buffers, earning 0% while waiting. When cash runs out, emergency credit often costs 18–36%. CheckOut.pe makes that float earn returns and unlock credit at the same time.",
+      "sortOrder": 30
+    },
+    {
+      "pageSlug": "pitch-deck",
+      "question": "How does the product work?",
+      "answer": "1) MSME buys a listed bank FD via UPI. 2) Funds earn interest (up to ~8% p.a.) plus deals/rewards. 3) An electronic bank lien is placed. 4) A RuPay credit card/UPI credit line is issued for ~85–90% of the deposit for operational spend, repayable in ~30 days, while building CIBIL.",
+      "sortOrder": 40
+    },
+    {
+      "pageSlug": "pitch-deck",
+      "question": "Is this debt-secured lending?",
+      "answer": "No. Credit is backed by an electronic lien on the user’s own bank FD deposit — not traditional collateral paperwork or CIBIL-first underwriting. Approval is automatic because the deposit is the collateral.",
+      "sortOrder": 50
+    },
+    {
+      "pageSlug": "pitch-deck",
+      "question": "What is the fundraising ask?",
+      "answer": "CheckOut.pe is raising a USD 600K Pre-Seed round, with an 18-month path toward Series A, targeting India’s ~63 Mn MSMEs. By 2030 the vision is to become the default financial OS for 5 million MSMEs and unlock ~₹37,500 Crore in previously idle capital.",
+      "sortOrder": 60
+    },
+    {
+      "pageSlug": "pitch-deck",
+      "question": "How does CheckOut.pe make money?",
+      "answer": "Revenue includes AUM sourcing/retainer fees (~0.35–1.0% p.a.), B2B interchange on RuPay credit spend (~0.75–1.0% per txn), and premium SaaS subscriptions (~₹999/mo) for credit enhancement and value-added services. Unit economics target ~₹800 CAC vs ~₹18,000 LTV (~22.5x).",
+      "sortOrder": 70
+    },
+    {
+      "pageSlug": "pitch-deck",
+      "question": "How will CheckOut.pe distribute?",
+      "answer": "Through MSME associations, FMCG distributor/retailer networks, CA & accountant networks, and B2B embeds into tools MSMEs already use (e.g. Tally, MARG, Zoho Books, Vyapar) — going where MSMEs already trust.",
+      "sortOrder": 80
+    },
+    {
+      "pageSlug": "pitch-deck",
+      "question": "How is CheckOut.pe different from banks, NBFCs, and neo-banks?",
+      "answer": "Traditional banks offer credit but little/no interest on operational cash. NBFCs offer credit without returns on float. Neo-banks often focus on consumers with limited MSME operational credit. CheckOut.pe uniquely combines high interest on float with high credit access in one product.",
+      "sortOrder": 90
+    },
+    {
+      "pageSlug": "pitch-deck",
+      "question": "How do I connect with the founding team?",
+      "answer": "Use Connect to Founder in the pitch deck sidebar to share your investor name, email, mobile, fund name, and message. You can also reach niraj@checkout.pe or +91 98101 60596 on The Ask slide.",
+      "sortOrder": 100
+    }
+  ]
+}

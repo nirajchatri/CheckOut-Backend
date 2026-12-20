@@ -1,5 +1,5 @@
 /** Platform operator who may manage users across all tenants when also a tenant admin. */
-export const PLATFORM_SUPER_ADMIN_EMAIL = 'niraj@xerocode.ai';
+export const PLATFORM_SUPER_ADMIN_EMAIL = 'checkout.pe@gmail.com';
 
 export function normalizeAdminEmail(email) {
   return String(email || '').trim().toLowerCase();

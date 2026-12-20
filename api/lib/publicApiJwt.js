@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 
 export const getPublicApiJwtSecret = () =>
-  String(process.env.PUBLIC_API_JWT_SECRET || process.env.XEROCODE_PUBLIC_API_SECRET || '').trim() ||
+  String(process.env.PUBLIC_API_JWT_SECRET || process.env.CHECKOUT_PUBLIC_API_SECRET || '').trim() ||
   'dev-public-api-jwt-secret-change-me';
 
 const base64UrlEncodeJson = (obj) =>

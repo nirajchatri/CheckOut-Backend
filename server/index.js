@@ -1,20 +1,28 @@
 import express from 'express';
+import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { apiRouter } from '../api/index.js';
+import { registerFinanceAppRoutes } from './financeApp/register.ts';
 import { bootstrapControlDbTables } from '../api/controlDb/sqlserverConnections.js';
+import { initializeStore as initializeCheckoutCmsStore } from '../api/checkoutCms/store.js';
+import { isSqlConfigured as isCheckoutCmsSqlConfigured } from '../api/checkoutCms/db/config.js';
 import { listReachableApiUrls, resolveLocalListenConfig } from '../config/apiEndpoints.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const backendRoot = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(backendRoot, '..');
 
-for (const base of [backendRoot, repoRoot]) {
+// Load repo-level env first, then Backend .env last (override) so CheckOut.pe
+// Google OAuth credentials in CheckOut-Backend/.env always win.
+for (const base of [repoRoot, backendRoot]) {
   dotenv.config({ path: path.join(base, '.env') });
   dotenv.config({ path: path.join(base, '.env.local'), override: true });
 }
+dotenv.config({ path: path.join(backendRoot, '.env'), override: true });
+dotenv.config({ path: path.join(backendRoot, '.env.local'), override: true });
 
 // Keep the process alive on stray async errors (e.g. a late DB pool 'error'
 // event from a failed connection test). Without these, an unhandled error can
@@ -29,13 +37,40 @@ process.on('uncaughtException', (error) => {
 const app = express();
 const { host, port } = resolveLocalListenConfig();
 
-app.use(cors());
+const defaultCorsOrigins = [
+  'http://localhost:3000',
+  'http://localhost:3002',
+  'http://127.0.0.1:3000',
+  'http://127.0.0.1:3002',
+  'https://checkout.pe',
+  'https://www.checkout.pe',
+];
+const cmsCorsOrigins = String(process.env.CMS_CORS_ORIGIN ?? '')
+  .split(',')
+  .map((value) => value.trim())
+  .filter(Boolean);
+const allowedCorsOrigins = new Set([...defaultCorsOrigins, ...cmsCorsOrigins]);
+
+app.use(
+  cors({
+    origin(origin, callback) {
+      if (!origin || allowedCorsOrigins.has(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(null, false);
+    },
+    credentials: true,
+  })
+);
+app.use(cookieParser());
 /** Default express.json() limit (~100kb) rejects multimodal chat payloads (base64 images). */
 app.use(express.json({ limit: '100mb' }));
 app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 app.get('/', (_req, res) => {
   res.redirect(308, '/api/health');
 });
+registerFinanceAppRoutes(app);
 app.use('/api', apiRouter);
 app.use((err, _req, res, _next) => {
   const message = err instanceof Error ? err.message : 'Internal server error';
@@ -63,6 +98,23 @@ const bootstrapControlDb = async () => {
   }
 };
 
+const bootstrapCheckoutCms = async () => {
+  try {
+    await initializeCheckoutCmsStore();
+    console.log(
+      `CheckOut CMS store ready (${isCheckoutCmsSqlConfigured() ? 'sql' : 'file'}).`
+    );
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`CheckOut CMS store bootstrap failed: ${message}`);
+    if (isCheckoutCmsSqlConfigured()) {
+      console.error(
+        'CMS SQL is configured but initialization failed. Website CMS routes may fail until MSSQL connectivity and schema are fixed.'
+      );
+    }
+  }
+};
+
 const server = app.listen(port, host, () => {
   const urls = listReachableApiUrls(host, port);
   console.log(`API server running at ${urls[0]}`);
@@ -70,6 +122,7 @@ const server = app.listen(port, host, () => {
     console.log(`  Also reachable at ${url}`);
   }
   void bootstrapControlDb();
+  void bootstrapCheckoutCms();
 });
 
 server.on('error', (error) => {

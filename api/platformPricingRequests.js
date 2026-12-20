@@ -272,7 +272,7 @@ export const submitPlatformEnterpriseLead = async (req, res) => {
       userCount,
       currency,
       message,
-      teamEmail: 'team@xerocode.ai',
+      teamEmail: 'team@checkout.pe',
       adminEmail: PLATFORM_SUPER_ADMIN_EMAIL,
     });
 

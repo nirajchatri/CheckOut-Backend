@@ -17,7 +17,7 @@ export const getTenantPlanUsage = async (req, res) => {
   let pool;
   try {
     pool = await connectToControlSqlServer();
-    const snapshot = await getTenantPlanUsageSnapshot(pool, Number(ctx.tenantId));
+    const snapshot = await getTenantPlanUsageSnapshot(pool, Number(ctx.tenantId), { email: ctx.email });
     return res.json({ ok: true, ...snapshot });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to load plan usage.';
@@ -48,8 +48,9 @@ export const checkTenantCanCreate = async (req, res) => {
   let pool;
   try {
     pool = await connectToControlSqlServer();
-    const result = await assertTenantCanCreate(pool, Number(ctx.tenantId), resourceType);
-    const snapshot = await getTenantPlanUsageSnapshot(pool, Number(ctx.tenantId));
+    const opts = { email: ctx.email };
+    const result = await assertTenantCanCreate(pool, Number(ctx.tenantId), resourceType, opts);
+    const snapshot = await getTenantPlanUsageSnapshot(pool, Number(ctx.tenantId), opts);
     return res.json({
       ok: true,
       allowed: true,
