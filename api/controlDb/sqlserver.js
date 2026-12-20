@@ -15,7 +15,7 @@ const defaultControlSqlServerConfig = () => {
     password: String(env.SQLSERVER_CONTROL_PASSWORD || 'Tr@n$Form$34762186627#').trim(),
     server,
     port: Number(env.SQLSERVER_CONTROL_PORT || 1433) || 1433,
-    database: String(env.SQLSERVER_CONTROL_DATABASE || 'AI_CHECKOUT').trim(),
+    database: String(env.SQLSERVER_CONTROL_DATABASE || 'xerocode').trim(),
     options,
     connectionTimeout: 20_000,
     requestTimeout: 20_000,

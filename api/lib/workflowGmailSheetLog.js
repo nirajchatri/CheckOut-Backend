@@ -10,7 +10,7 @@ import {
 } from './googleDriveRestClient.js';
 import { appendRowToSpreadsheet } from './googleSheetsRestClient.js';
 import { parseDisplayNameForEmail, extractEmailFromRecord, extractNameFromRecord } from './workflowEmails.js';
-import { buildCheckOutIntroEmail } from './checkoutIntroEmail.js';
+import { buildXeroCodeIntroEmail } from './xerocodeIntroEmail.js';
 
 const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
 
@@ -103,7 +103,7 @@ export async function runGmailIntroSheetLogBatch(opts) {
   let failed = 0;
 
   for (const { email, name: displayName } of targets) {
-    const mail = buildCheckOutIntroEmail({ recipientName: displayName, recipientEmail: email });
+    const mail = buildXeroCodeIntroEmail({ recipientName: displayName, recipientEmail: email });
     const sentAt = new Date().toISOString();
     let mailSent = false;
 

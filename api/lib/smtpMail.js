@@ -3,12 +3,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const WEBSITE_LOGO_CID = 'checkout-logo@checkout.pe';
-const WEBSITE_LOGO_PATH = path.resolve(__dirname, '../../../website/public/checkout-logo-dark.png');
+const WEBSITE_LOGO_CID = 'xerocode-logo@xerocode.ai';
+const WEBSITE_LOGO_PATH = path.resolve(__dirname, '../../../website/public/xerocode-logo-dark.png');
 
 function getWebsiteEmailLogoAttachment() {
   return {
-    filename: 'checkout-logo-dark.png',
+    filename: 'xerocode-logo-dark.png',
     path: WEBSITE_LOGO_PATH,
     cid: WEBSITE_LOGO_CID,
   };
@@ -18,7 +18,7 @@ export const getSmtpConfig = (env = process.env) => {
   const host = String(env.SMTP_HOST || 'smtp.gmail.com').trim();
   const port = Number(env.SMTP_PORT || 465) || 465;
   const secure = String(env.SMTP_SECURE || '').trim() === 'true' || port === 465;
-  const user = String(env.SMTP_USER || 'noreply@checkout.pe').trim();
+  const user = String(env.SMTP_USER || 'xerocode.ai@gmail.com').trim();
   // Gmail app passwords are often pasted with spaces — strip them for SMTP auth.
   const pass = String(env.SMTP_PASS || env.GMAIL_APP_PASSWORD || '')
     .trim()
@@ -39,7 +39,7 @@ export const formatSmtpSendError = (error) => {
 };
 
 export const getStudioLoginUrl = (env = process.env) => {
-  const url = String(env.STUDIO_APP_URL || env.APP_PUBLIC_URL || 'https://apps.checkout.pe').trim();
+  const url = String(env.STUDIO_APP_URL || env.APP_PUBLIC_URL || 'https://apps.xerocode.ai').trim();
   return url.replace(/\/$/, '');
 };
 
@@ -78,14 +78,14 @@ export async function sendWelcomeUserEmail({
   const loginUrl = getStudioLoginUrl();
   const displayName = String(fullName || email).trim() || 'there';
   const inviter = String(invitedByName || 'Your workspace admin').trim();
-  const subject = 'Welcome to CheckOut — your workspace account is ready';
+  const subject = 'Welcome to XeroCode.ai — your workspace account is ready';
 
   const text = [
     `Hi ${displayName},`,
     '',
-    `${inviter} created an account for you on CheckOut.`,
+    `${inviter} created an account for you on XeroCode.ai.`,
     '',
-    'CheckOut is a no-code platform to build and run:',
+    'XeroCode.ai is a no-code platform to build and run:',
     '• Agentic applications from your data',
     '• AI agents and workflows',
     '• Interactive dashboards',
@@ -100,14 +100,14 @@ export async function sendWelcomeUserEmail({
     '',
     'If you did not expect this email, contact your workspace administrator.',
     '',
-    '— The CheckOut team',
+    '— The XeroCode.ai team',
   ].join('\n');
 
   const html = `
     <div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.55;color:#0f172a;max-width:560px;">
       <p>Hi ${escapeHtml(displayName)},</p>
-      <p><strong>${escapeHtml(inviter)}</strong> created an account for you on <strong>CheckOut</strong>.</p>
-      <p>CheckOut is a no-code platform to build and run agentic applications, AI agents, interactive dashboards, and automations — without writing code.</p>
+      <p><strong>${escapeHtml(inviter)}</strong> created an account for you on <strong>XeroCode.ai</strong>.</p>
+      <p>XeroCode.ai is a no-code platform to build and run agentic applications, AI agents, interactive dashboards, and automations — without writing code.</p>
       <div style="margin:20px 0;padding:16px 18px;border:1px solid #e2e8f0;border-radius:12px;background:#f8fafc;">
         <p style="margin:0 0 10px;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;color:#64748b;">Login details</p>
         <p style="margin:0 0 8px;"><strong>Login URL:</strong> <a href="${escapeHtml(loginUrl)}">${escapeHtml(loginUrl)}</a></p>
@@ -115,10 +115,10 @@ export async function sendWelcomeUserEmail({
         <p style="margin:0;"><strong>Password:</strong> ${escapeHtml(password)}</p>
       </div>
       <p style="margin:0 0 16px;">
-        <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Sign in to CheckOut</a>
+        <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Sign in to XeroCode.ai</a>
       </p>
       <p style="font-size:13px;color:#64748b;">We recommend changing your password after your first login. If you did not expect this email, contact your workspace administrator.</p>
-      <p style="font-size:13px;color:#64748b;">— The CheckOut team</p>
+      <p style="font-size:13px;color:#64748b;">— The XeroCode.ai team</p>
     </div>
   `;
 
@@ -144,9 +144,9 @@ export async function sendSignupMobileVerificationOtp({
 }) {
   const code = String(otpCode ?? '').trim();
   const phone = String(mobile ?? '').trim();
-  const subject = 'Verify your mobile number for CheckOut signup';
+  const subject = 'Verify your mobile number for XeroCode.ai signup';
   const text = [
-    'Use this verification code to confirm your mobile number and complete signup on CheckOut:',
+    'Use this verification code to confirm your mobile number and complete signup on XeroCode.ai:',
     '',
     `Verification code: ${code}`,
     `Mobile number: ${phone}`,
@@ -157,7 +157,7 @@ export async function sendSignupMobileVerificationOtp({
   ].join('\n');
   const html = `
     <div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.55;color:#0f172a;max-width:560px;">
-      <p>Enter this verification code to confirm your mobile number and complete signup on <strong>CheckOut</strong>.</p>
+      <p>Enter this verification code to confirm your mobile number and complete signup on <strong>XeroCode.ai</strong>.</p>
       <p style="margin:20px 0;padding:16px 18px;border:1px solid #e2e8f0;border-radius:12px;background:#f8fafc;text-align:center;">
         <span style="display:block;font-size:13px;color:#64748b;margin-bottom:8px;">Verification code</span>
         <strong style="font-size:28px;letter-spacing:0.2em;">${escapeHtml(code)}</strong>
@@ -178,12 +178,12 @@ export async function sendSignupWelcomeEmail({
 }) {
   const loginUrl = getStudioLoginUrl();
   const displayName = String(fullName || email).trim() || 'there';
-  const subject = 'Welcome to CheckOut — your account is ready';
+  const subject = 'Welcome to XeroCode.ai — your account is ready';
 
   const text = [
     `Hi ${displayName},`,
     '',
-    'Thanks for signing up on CheckOut.',
+    'Thanks for signing up on XeroCode.ai.',
     '',
     'Your login details:',
     `Login URL: ${loginUrl}`,
@@ -194,13 +194,13 @@ export async function sendSignupWelcomeEmail({
     '',
     'If you did not create this account, contact support.',
     '',
-    '— The CheckOut team',
+    '— The XeroCode.ai team',
   ].join('\n');
 
   const html = `
     <div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.55;color:#0f172a;max-width:560px;">
       <p>Hi ${escapeHtml(displayName)},</p>
-      <p>Thanks for signing up on <strong>CheckOut</strong>.</p>
+      <p>Thanks for signing up on <strong>XeroCode.ai</strong>.</p>
       <div style="margin:20px 0;padding:16px 18px;border:1px solid #e2e8f0;border-radius:12px;background:#f8fafc;">
         <p style="margin:0 0 10px;font-size:13px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;color:#64748b;">Login details</p>
         <p style="margin:0 0 8px;"><strong>Login URL:</strong> <a href="${escapeHtml(loginUrl)}">${escapeHtml(loginUrl)}</a></p>
@@ -208,10 +208,10 @@ export async function sendSignupWelcomeEmail({
         <p style="margin:0;"><strong>Password:</strong> ${escapeHtml(password)}</p>
       </div>
       <p style="margin:0 0 16px;">
-        <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Sign in to CheckOut</a>
+        <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Sign in to XeroCode.ai</a>
       </p>
       <p style="font-size:13px;color:#64748b;">We recommend changing your password after your first login.</p>
-      <p style="font-size:13px;color:#64748b;">— The CheckOut team</p>
+      <p style="font-size:13px;color:#64748b;">— The XeroCode.ai team</p>
     </div>
   `;
 
@@ -221,31 +221,31 @@ export async function sendSignupWelcomeEmail({
 export async function sendPasswordChangedEmail({ toEmail, fullName, smtp = getSmtpConfig() }) {
   const loginUrl = getStudioLoginUrl();
   const displayName = String(fullName || toEmail).trim() || 'there';
-  const subject = 'Your CheckOut password was changed';
+  const subject = 'Your XeroCode.ai password was changed';
 
   const text = [
     `Hi ${displayName},`,
     '',
-    'This confirms that the password for your CheckOut account was changed successfully.',
+    'This confirms that the password for your XeroCode.ai account was changed successfully.',
     '',
     `Registered email: ${toEmail}`,
     `Login URL: ${loginUrl}`,
     '',
     'If you did not make this change, reset your password immediately or contact your workspace administrator.',
     '',
-    '— The CheckOut team',
+    '— The XeroCode.ai team',
   ].join('\n');
 
   const html = `
     <div style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.55;color:#0f172a;max-width:560px;">
       <p>Hi ${escapeHtml(displayName)},</p>
-      <p>The password for your <strong>CheckOut</strong> account was changed successfully.</p>
+      <p>The password for your <strong>XeroCode.ai</strong> account was changed successfully.</p>
       <p style="margin:12px 0;"><strong>Registered email:</strong> ${escapeHtml(toEmail)}</p>
       <p style="margin:0 0 16px;">
-        <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Sign in to CheckOut</a>
+        <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Sign in to XeroCode.ai</a>
       </p>
       <p style="font-size:13px;color:#64748b;">If you did not make this change, reset your password immediately or contact your workspace administrator.</p>
-      <p style="font-size:13px;color:#64748b;">— The CheckOut team</p>
+      <p style="font-size:13px;color:#64748b;">— The XeroCode.ai team</p>
     </div>
   `;
 
@@ -264,7 +264,7 @@ export async function sendUserNotificationEmail({
   }
   const loginUrl = getStudioLoginUrl();
   const displayName = String(fullName || toEmail).trim() || 'there';
-  const subject = String(title || 'CheckOut notification').trim();
+  const subject = String(title || 'XeroCode.ai notification').trim();
   const messageBody = String(body || '').trim();
 
   const text = [
@@ -276,7 +276,7 @@ export async function sendUserNotificationEmail({
     '',
     `Sign in to view all notifications: ${loginUrl}`,
     '',
-    '— The CheckOut team',
+    '— The XeroCode.ai team',
   ].join('\n');
 
   const html = `
@@ -287,10 +287,10 @@ export async function sendUserNotificationEmail({
         <p style="margin:0;color:#334155;white-space:pre-wrap;">${escapeHtml(messageBody)}</p>
       </div>
       <p style="margin:0 0 16px;">
-        <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Open CheckOut</a>
+        <a href="${escapeHtml(loginUrl)}" style="display:inline-block;background:#4f46e5;color:#fff;text-decoration:none;padding:10px 18px;border-radius:10px;font-weight:600;">Open XeroCode.ai</a>
       </p>
       <p style="font-size:13px;color:#64748b;">You can also view this and other updates from the notification bell in the studio header.</p>
-      <p style="font-size:13px;color:#64748b;">— The CheckOut team</p>
+      <p style="font-size:13px;color:#64748b;">— The XeroCode.ai team</p>
     </div>
   `;
 
@@ -331,7 +331,7 @@ export async function sendPricingUpgradeRequestEmails({
   const plan = planLabel(planId);
   let emailNote = '';
 
-  const userSubject = `CheckOut — ${plan} plan upgrade request #${requestId}`;
+  const userSubject = `XeroCode.ai — ${plan} plan upgrade request #${requestId}`;
   const userText = [
     `Hi ${displayName},`,
     '',
@@ -345,7 +345,7 @@ export async function sendPricingUpgradeRequestEmails({
     '',
     'Our billing team will contact you shortly with payment instructions.',
     '',
-    '— The CheckOut team',
+    '— The XeroCode.ai team',
   ].join('\n');
 
   const userHtml = `
@@ -359,7 +359,7 @@ export async function sendPricingUpgradeRequestEmails({
         <li><strong>Estimated total:</strong> ${escapeHtml(currency)} ${escapeHtml(amountDisplay)} (USD $${escapeHtml(amountUsd)})</li>
       </ul>
       <p>Our billing team will contact you shortly with payment instructions.</p>
-      <p>— The CheckOut team</p>
+      <p>— The XeroCode.ai team</p>
     </div>
   `;
 
@@ -400,7 +400,7 @@ export async function sendEnterpriseLeadEmails({
   const periodLabel = billingPeriod === 'annual' ? 'Annual' : 'Monthly';
   let emailNote = '';
 
-  const userSubject = `CheckOut — Enterprise inquiry received (#${leadId})`;
+  const userSubject = `XeroCode.ai — Enterprise inquiry received (#${leadId})`;
   const userText = [
     `Hi ${displayName},`,
     '',
@@ -416,7 +416,7 @@ export async function sendEnterpriseLeadEmails({
     '',
     `We copied ${teamEmail} on this inquiry.`,
     '',
-    '— The CheckOut team',
+    '— The XeroCode.ai team',
   ].join('\n');
 
   const userHtml = `
@@ -426,7 +426,7 @@ export async function sendEnterpriseLeadEmails({
       <p><strong>Reference #${leadId}</strong></p>
       <p><strong>Billing:</strong> ${escapeHtml(periodLabel)} · <strong>Users:</strong> ${userCount} · <strong>Currency:</strong> ${escapeHtml(currency)}</p>
       <p style="white-space:pre-wrap;background:#f8fafc;padding:12px;border-radius:8px;">${escapeHtml(message)}</p>
-      <p>— The CheckOut team</p>
+      <p>— The XeroCode.ai team</p>
     </div>
   `;
 
@@ -505,24 +505,24 @@ function websiteEmailShell({ title, bodyHtml }) {
   <div style="font-family:'Open Sauce Sans',Segoe UI,Helvetica Neue,Arial,sans-serif;background:#f9f8f6;color:#1d1d1b;padding:32px 16px;">
     <div style="max-width:580px;margin:0 auto;background:#ffffff;border:1px solid rgba(29,29,27,0.12);border-radius:14px;overflow:hidden;">
       <div style="padding:22px 28px;background:#1d1d1b;color:#f9f8f6;">
-        <img src="cid:${WEBSITE_LOGO_CID}" alt="CheckOut" width="180" height="42" style="display:block;height:42px;width:auto;max-width:180px;border:0;outline:none;text-decoration:none;" />
+        <img src="cid:${WEBSITE_LOGO_CID}" alt="xerocode.ai" width="180" height="42" style="display:block;height:42px;width:auto;max-width:180px;border:0;outline:none;text-decoration:none;" />
         <div style="margin-top:10px;font-size:13px;color:rgba(249,248,246,0.78);">The AI platform to automate, integrate, and ship faster.</div>
       </div>
       <div style="padding:28px;">
         <h1 style="margin:0 0 14px;font-size:22px;line-height:1.3;font-weight:700;">${escapeHtml(title)}</h1>
         ${bodyHtml}
         <div style="margin:28px 0 8px;font-size:12px;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;color:#d97757;">
-          What you can build with CheckOut
+          What you can build with XeroCode
         </div>
         <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
           ${featureRows}
         </table>
         <div style="margin-top:28px;">
-          <a href="https://apps.checkout.pe" style="display:inline-block;background:#1d1d1b;color:#f9f8f6;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:700;font-size:14px;">
-            Open CheckOut Studio
+          <a href="https://apps.xerocode.ai" style="display:inline-block;background:#1d1d1b;color:#f9f8f6;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:700;font-size:14px;">
+            Open XeroCode Studio
           </a>
         </div>
-        <p style="margin:24px 0 0;color:#666663;font-size:13px;line-height:1.5;">— The CheckOut team</p>
+        <p style="margin:24px 0 0;color:#666663;font-size:13px;line-height:1.5;">— The XeroCode.ai team</p>
       </div>
     </div>
   </div>
@@ -541,7 +541,7 @@ export async function sendWebsiteContactEmails({
   address,
   message,
   intent = 'contact',
-  salesEmail = 'checkout.pe@gmail.com',
+  salesEmail = 'niraj@xerocode.ai',
   smtp = getSmtpConfig(),
 }) {
   const displayName = String(name || '').trim() || 'there';
@@ -567,20 +567,20 @@ export async function sendWebsiteContactEmails({
       <div style="white-space:pre-wrap;font-size:14px;line-height:1.55;color:#1d1d1b;">${escapeHtml(message)}</div>
     </div>`;
 
-  const customerSubject = `CheckOut — We received your ${intentLabel} request`;
+  const customerSubject = `XeroCode.ai — We received your ${intentLabel} request`;
   const customerText = [
     `Hi ${displayName},`,
     '',
     `Thanks for your ${intentLabel} request. Our team will follow up shortly.`,
     '',
-    'CheckOut is the AI platform to automate, integrate, and ship faster.',
+    'XeroCode.ai is the AI platform to automate, integrate, and ship faster.',
     '',
     'Features:',
     ...WEBSITE_FEATURES.map((f) => `- ${f.title}: ${f.description}`),
     '',
-    'Open Studio: https://apps.checkout.pe',
+    'Open Studio: https://apps.xerocode.ai',
     '',
-    '— The CheckOut team',
+    '— The XeroCode.ai team',
   ].join('\n');
 
   const customerHtml = websiteEmailShell({
@@ -590,7 +590,7 @@ export async function sendWebsiteContactEmails({
         We received your <strong>${escapeHtml(intentLabel)}</strong> request and will get back to you soon.
       </p>
       <p style="margin:0 0 12px;font-size:15px;line-height:1.55;color:#1d1d1b;">
-        CheckOut helps teams automate workflows, build APIs and agents, and ship faster — with code when you need it, and UI when you don't.
+        XeroCode helps teams automate workflows, build APIs and agents, and ship faster — with code when you need it, and UI when you don't.
       </p>
       ${messageBlock}`,
   });

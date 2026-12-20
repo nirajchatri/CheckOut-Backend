@@ -684,4 +684,4 @@ export function isHostedMcpPermissionError(text) {
 }
 
 export const HOSTED_GOOGLE_MCP_PREVIEW_NOTE =
-  'Google’s hosted drivemcp.googleapis.com is a restricted developer preview — Connect works but search/create often returns "caller does not have permission" even with correct OAuth scopes. CheckOut uses the standard Drive API v3 automatically when that happens.';
+  'Google’s hosted drivemcp.googleapis.com is a restricted developer preview — Connect works but search/create often returns "caller does not have permission" even with correct OAuth scopes. XeroCode uses the standard Drive API v3 automatically when that happens.';

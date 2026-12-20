@@ -23,37 +23,7 @@ const parsePayload = (raw) => {
   }
 };
 
-/**
- * List endpoints only need metadata to open/edit. Drop cached grid rows / chat so
- * workspace bootstrap stays small (rows reload from the live connection in the studio).
- */
-const slimWorkspaceListPayload = (payload) => {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return payload || {};
-  const out = { ...payload };
-  const lastState = out.lastState;
-  if (lastState && typeof lastState === 'object' && !Array.isArray(lastState)) {
-    const {
-      rowsByTable: _rows,
-      chatMessages: _chat,
-      ...restLastState
-    } = lastState;
-    out.lastState = restLastState;
-  }
-  if (out.buildContext && typeof out.buildContext === 'object') {
-    const bc = { ...out.buildContext };
-    if (bc.rowsByTable) delete bc.rowsByTable;
-    if (bc.sampleRows) delete bc.sampleRows;
-    if (bc.previewRows) delete bc.previewRows;
-    out.buildContext = bc;
-  }
-  return out;
-};
-
-/** Skip repeated DDL probes after first successful ensure in this process. */
-let savedWorkspaceTablesReady = false;
-
 export const ensureSavedWorkspaceTables = async (pool) => {
-  if (savedWorkspaceTablesReady) return;
   await pool.request().query(`
     IF OBJECT_ID(N'dbo.saved_apps', N'U') IS NULL
     BEGIN
@@ -371,7 +341,6 @@ export const ensureSavedWorkspaceTables = async (pool) => {
       );
     END
   `);
-  savedWorkspaceTablesReady = true;
 };
 
 const getColumnDataType = async (pool, tableName, columnName) => {
@@ -414,15 +383,7 @@ export const listSavedApps = async (req, res) => {
       .input('userId', sql.Int, userId != null ? Number(userId) : -1);
     const scope = buildVisibilityResourceScope(grantCtx, 'application', rq);
     const result = await rq.query(`
-        SELECT id, tenant_id, owner_user_id, visibility, name, updated_at,
-          CASE
-            WHEN ISJSON(payload) = 1 THEN
-              JSON_MODIFY(
-                JSON_MODIFY(payload, '$.lastState.rowsByTable', NULL),
-                '$.lastState.chatMessages', NULL
-              )
-            ELSE payload
-          END AS payload
+        SELECT id, tenant_id, owner_user_id, visibility, name, payload, updated_at
         FROM dbo.saved_apps
         WHERE ${scope}
         ORDER BY updated_at DESC
@@ -437,7 +398,7 @@ export const listSavedApps = async (req, res) => {
         visibility: String(row.visibility || 'private'),
         updatedAt: Number(row.updated_at || Date.now()),
         accessLevel: resolveResourceAccessLevel(grantCtx, 'application', id, ownerUserId) || 'view',
-        payload: slimWorkspaceListPayload(parsePayload(row.payload)),
+        payload: parsePayload(row.payload),
       };
     });
     return res.json({ ok: true, apps });
@@ -511,7 +472,7 @@ export const saveAppRecord = async (req, res) => {
         WHERE id = @id AND tenant_id = @tenantId
       `);
     } else {
-      const blocked = await guardNewResourceCreate(pool, tenantId, 'application', { email: ctx.email });
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'application');
       if (blocked) return res.status(blocked.status).json(blocked.body);
       await appReq.query(`
         INSERT INTO dbo.saved_apps (id, tenant_id, owner_user_id, visibility, name, payload, created_at, updated_at)
@@ -890,7 +851,7 @@ export const listSavedDashboards = async (req, res) => {
         visibility: String(row.visibility || 'private'),
         updatedAt: Number(row.updated_at || Date.now()),
         accessLevel: resolveResourceAccessLevel(grantCtx, 'dashboard', id, ownerUserId) || 'view',
-        payload: slimWorkspaceListPayload(parsePayload(row.payload)),
+        payload: parsePayload(row.payload),
       };
     });
     return res.json({ ok: true, dashboards });
@@ -959,7 +920,7 @@ export const saveDashboardRecord = async (req, res) => {
         WHERE id = @id AND tenant_id = @tenantId
       `);
     } else {
-      const blocked = await guardNewResourceCreate(pool, tenantId, 'dashboard', { email: ctx.email });
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'dashboard');
       if (blocked) return res.status(blocked.status).json(blocked.body);
       await dashReq.query(`
         INSERT INTO dbo.saved_dashboards (id, tenant_id, owner_user_id, visibility, name, payload, created_at, updated_at)
@@ -1052,7 +1013,7 @@ export const listSavedAgents = async (req, res) => {
         visibility: String(row.visibility || 'private'),
         updatedAt: Number(row.updated_at || Date.now()),
         accessLevel: resolveResourceAccessLevel(grantCtx, 'agent', id, ownerUserId) || 'view',
-        payload: slimWorkspaceListPayload(parsePayload(row.payload)),
+        payload: parsePayload(row.payload),
       };
     });
     return res.json({ ok: true, agents });
@@ -1121,7 +1082,7 @@ export const saveAgentStudioRecord = async (req, res) => {
         WHERE id = @id AND tenant_id = @tenantId
       `);
     } else {
-      const blocked = await guardNewResourceCreate(pool, tenantId, 'agent', { email: ctx.email });
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'agent');
       if (blocked) return res.status(blocked.status).json(blocked.body);
       await reqAgent.query(`
         INSERT INTO dbo.saved_studio_agents (id, tenant_id, owner_user_id, visibility, name, payload, created_at, updated_at)
@@ -1180,7 +1141,7 @@ export const deleteAgentStudioRecord = async (req, res) => {
   }
 };
 
-/** Saved blueprint API configs (API Builder) — stored in control DB `AI_CHECKOUT`, keyed by tenant + user. */
+/** Saved blueprint API configs (API Builder) — stored in control DB `xerocode`, keyed by tenant + user. */
 export const listSavedBlueprintApis = async (req, res) => {
   let pool;
   try {
@@ -1275,7 +1236,7 @@ export const saveBlueprintApiRecord = async (req, res) => {
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
-      const blocked = await guardNewResourceCreate(pool, tenantId, 'api', { email: ctx.email });
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'api');
       if (blocked) return res.status(blocked.status).json(blocked.body);
       await bpReq.query(`
         INSERT INTO dbo.saved_blueprint_apis (id, tenant_id, owner_user_id, api_project_id, api_group_id, visibility, name, payload, saved_at, updated_at, created_at)
@@ -1409,7 +1370,7 @@ export const saveExternalApiRecord = async (req, res) => {
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
-      const blocked = await guardNewResourceCreate(pool, tenantId, 'api', { email: ctx.email });
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'api');
       if (blocked) return res.status(blocked.status).json(blocked.body);
       await exReq.query(`
         INSERT INTO dbo.saved_external_apis (id, tenant_id, owner_user_id, api_project_id, api_group_id, visibility, name, payload, saved_at, updated_at, created_at)
@@ -1564,7 +1525,7 @@ export const saveApiProjectRecord = async (req, res) => {
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
-      const blocked = await guardNewResourceCreate(pool, tenantId, 'api', { email: ctx.email });
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'api');
       if (blocked) return res.status(blocked.status).json(blocked.body);
       await apReq.query(`
         INSERT INTO dbo.saved_api_projects (id, tenant_id, owner_user_id, visibility, name, auth_code, authorization_expiry_date, payload, updated_at, created_at)
@@ -1860,7 +1821,7 @@ export const saveAutomationProjectRecord = async (req, res) => {
         WHERE id = @id AND tenant_id = @tenantId AND owner_user_id = @ownerUserId
       `);
     } else {
-      const blocked = await guardNewResourceCreate(pool, tenantId, 'automation', { email: ctx.email });
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'automation');
       if (blocked) return res.status(blocked.status).json(blocked.body);
       await apReq.query(`
         INSERT INTO dbo.saved_automation_projects (id, tenant_id, owner_user_id, visibility, name, payload, updated_at, created_at)
@@ -2177,7 +2138,7 @@ const parseHelpdeskTicketRows = (rows) =>
       .filter((t) => t && typeof t.id === 'string' && String(t.id).trim())
   );
 
-/** Helpdesk ICM — platform super-admin email sees all tickets; other users see their tenant queue. */
+/** Helpdesk ICM — niraj@xerocode.ai sees all tickets; other users see their tenant queue. */
 export const listHelpdeskTickets = async (req, res) => {
   let pool;
   try {

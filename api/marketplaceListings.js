@@ -353,7 +353,7 @@ async function loadOwnerProfile(pool, userId) {
   const row = rs.recordset?.[0];
   const name = String(row?.full_name || '').trim();
   return {
-    authorName: name || 'CheckOut Creator',
+    authorName: name || 'XeroCode Creator',
     authorEmail: row?.email ? String(row.email) : null,
     authorAvatarUrl: row?.avatar_url ? String(row.avatar_url) : null,
   };
@@ -870,7 +870,7 @@ async function loadAgentSourceForInstall(pool, listing) {
   return null;
 }
 
-async function cloneApplicationListing(pool, listing, tenantId, userId, email) {
+async function cloneApplicationListing(pool, listing, tenantId, userId) {
   const rs = await pool
     .request()
     .input('id', sql.NVarChar, listing.resourceId)
@@ -882,7 +882,7 @@ async function cloneApplicationListing(pool, listing, tenantId, userId, email) {
   const name = String(listing.title || row.name || 'Application').trim() || 'Application';
   const payload = cloneJson(parseJson(row.payload));
   const updatedAt = Date.now();
-  const blocked = await guardNewResourceCreate(pool, tenantId, 'application', { email });
+  const blocked = await guardNewResourceCreate(pool, tenantId, 'application');
   if (blocked) {
     const err = new PlanLimitError(blocked.body.message, blocked.body);
     err.status = blocked.status;
@@ -905,14 +905,14 @@ async function cloneApplicationListing(pool, listing, tenantId, userId, email) {
   return { resourceType: 'application', resourceId: id, name, module: 'application' };
 }
 
-async function cloneAgentListing(pool, listing, tenantId, userId, email) {
+async function cloneAgentListing(pool, listing, tenantId, userId) {
   const source = await loadAgentSourceForInstall(pool, listing);
   if (!source) throw new Error('Source agent is no longer available.');
   const id = newCloneId('agent');
   const name = source.name;
   const payload = source.payload;
   const updatedAt = Date.now();
-  const blocked = await guardNewResourceCreate(pool, tenantId, 'agent', { email });
+  const blocked = await guardNewResourceCreate(pool, tenantId, 'agent');
   if (blocked) {
     const err = new PlanLimitError(blocked.body.message, blocked.body);
     err.status = blocked.status;
@@ -941,7 +941,7 @@ async function cloneAgentListing(pool, listing, tenantId, userId, email) {
   };
 }
 
-async function cloneDashboardListing(pool, listing, tenantId, userId, email) {
+async function cloneDashboardListing(pool, listing, tenantId, userId) {
   const rs = await pool
     .request()
     .input('id', sql.NVarChar, listing.resourceId)
@@ -953,7 +953,7 @@ async function cloneDashboardListing(pool, listing, tenantId, userId, email) {
   const name = String(listing.title || row.name || 'Dashboard').trim() || 'Dashboard';
   const payload = sanitizeDashboardPayload(parseJson(row.payload));
   const updatedAt = Date.now();
-  const blocked = await guardNewResourceCreate(pool, tenantId, 'dashboard', { email });
+  const blocked = await guardNewResourceCreate(pool, tenantId, 'dashboard');
   if (blocked) {
     const err = new PlanLimitError(blocked.body.message, blocked.body);
     err.status = blocked.status;
@@ -976,7 +976,7 @@ async function cloneDashboardListing(pool, listing, tenantId, userId, email) {
   return { resourceType: 'dashboard', resourceId: id, name, module: 'dashboard' };
 }
 
-async function cloneAutomationListing(pool, listing, tenantId, userId, email) {
+async function cloneAutomationListing(pool, listing, tenantId, userId) {
   const rs = await pool
     .request()
     .input('id', sql.NVarChar, listing.resourceId)
@@ -989,7 +989,7 @@ async function cloneAutomationListing(pool, listing, tenantId, userId, email) {
   const name = String(listing.title || sourcePayload.name || row.name || 'Automation').trim() || 'Automation';
   const payload = { ...sourcePayload, id, name, updatedAt: Date.now() };
   const updatedAt = Date.now();
-  const blocked = await guardNewResourceCreate(pool, tenantId, 'automation', { email });
+  const blocked = await guardNewResourceCreate(pool, tenantId, 'automation');
   if (blocked) {
     const err = new PlanLimitError(blocked.body.message, blocked.body);
     err.status = blocked.status;
@@ -1123,11 +1123,11 @@ async function cloneExternalApisForProject(pool, sourceTenantId, sourceProjectId
   }
 }
 
-async function cloneApiListing(pool, listing, tenantId, userId, email) {
+async function cloneApiListing(pool, listing, tenantId, userId) {
   const sourceTenantId = Number(listing.tenantId);
   const sourceResourceId = listing.resourceId;
   const updatedAt = Date.now();
-  const blocked = await guardNewResourceCreate(pool, tenantId, 'api', { email });
+  const blocked = await guardNewResourceCreate(pool, tenantId, 'api');
   if (blocked) {
     const err = new PlanLimitError(blocked.body.message, blocked.body);
     err.status = blocked.status;
@@ -1239,20 +1239,20 @@ async function cloneApiListing(pool, listing, tenantId, userId, email) {
   return { resourceType: 'api', resourceId: newProjectId, name: projectName, module: 'api' };
 }
 
-async function cloneListingResource(pool, listing, tenantId, userId, email) {
+async function cloneListingResource(pool, listing, tenantId, userId) {
   switch (listing.resourceType) {
     case 'application':
-      return cloneApplicationListing(pool, listing, tenantId, userId, email);
+      return cloneApplicationListing(pool, listing, tenantId, userId);
     case 'agent':
-      return cloneAgentListing(pool, listing, tenantId, userId, email);
+      return cloneAgentListing(pool, listing, tenantId, userId);
     case 'dashboard':
-      return cloneDashboardListing(pool, listing, tenantId, userId, email);
+      return cloneDashboardListing(pool, listing, tenantId, userId);
     case 'api':
-      return cloneApiListing(pool, listing, tenantId, userId, email);
+      return cloneApiListing(pool, listing, tenantId, userId);
     case 'automation':
     case 'integration_tool':
     case 'webhook':
-      return cloneAutomationListing(pool, listing, tenantId, userId, email);
+      return cloneAutomationListing(pool, listing, tenantId, userId);
     case 'mcp_server':
       return cloneMcpServerListing(pool, listing, tenantId, userId);
     default:
@@ -1300,7 +1300,7 @@ export const installMarketplaceListing = async (req, res) => {
       return res.status(400).json({ ok: false, message: 'You already own this project in your workspace.' });
     }
 
-    const installed = await cloneListingResource(pool, listing, tenantId, userId, ctx.email);
+    const installed = await cloneListingResource(pool, listing, tenantId, userId);
     const module = RESOURCE_TO_MODULE[listing.resourceType] || installed.module;
     return res.json({
       ok: true,

@@ -28,11 +28,7 @@ const hashPassword = (password) => {
   return `${salt}:${digest}`;
 };
 
-/** Skip repeated DDL probes after first successful ensure in this process. */
-let tenantUserManagementTablesReady = false;
-
 export const ensureTenantUserManagementTables = async (pool) => {
-  if (tenantUserManagementTablesReady) return;
   await ensureSqlServerAuthTables(pool);
   await pool.request().query(`
     IF OBJECT_ID(N'dbo.user_profile', N'U') IS NOT NULL AND COL_LENGTH('dbo.user_profile', 'is_tenant_admin') IS NULL
@@ -95,7 +91,6 @@ export const ensureTenantUserManagementTables = async (pool) => {
       CREATE INDEX idx_user_project_grants_user ON dbo.user_project_grants (tenant_id, user_id);
     END
   `);
-  tenantUserManagementTablesReady = true;
 };
 
 const nextUserId = async (pool) => {
@@ -479,7 +474,7 @@ export const createTenantUser = async (req, res) => {
       }
       return res.status(409).json({ ok: false, message: 'Email is already registered in another workspace.' });
     }
-    const blocked = await guardNewResourceCreate(pool, ctx.tenantId, 'user', { email: ctx.email });
+    const blocked = await guardNewResourceCreate(pool, ctx.tenantId, 'user');
     if (blocked) return res.status(blocked.status).json(blocked.body);
     const id = await nextUserId(pool);
     const passwordHash = hashPassword(password);

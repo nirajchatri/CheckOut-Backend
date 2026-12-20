@@ -10,20 +10,11 @@ import { getOrCreateUserAndTenantByEmail } from './sqlserverAuth.js';
 import { getPublicApiJwtSecret, signPublicApiJwt, verifyPublicApiJwt } from '../lib/publicApiJwt.js';
 import { guardNewResourceCreate, refreshAndSaveTenantPlanUsage } from '../lib/planLimits.js';
 
-/** Unique per connection row — include connectionId so new saves never collide with / overwrite another profile. */
-const makeProfileKey = (tenantId, connector, host, port, database, username, connectionId) =>
+const makeProfileKey = (tenantId, connector, host, port, database, username) =>
   crypto
     .createHash('sha256')
     .update(
-      [
-        String(tenantId ?? ''),
-        String(connector),
-        String(host),
-        String(Number(port)),
-        String(database),
-        String(username),
-        String(connectionId ?? ''),
-      ].join('\u001e'),
+      [String(tenantId ?? ''), String(connector), String(host), String(Number(port)), String(database), String(username)].join('\u001e'),
       'utf8'
     )
     .digest('hex');
@@ -32,7 +23,7 @@ const getDefaultControlConfig = () => {
   const env = process.env || {};
   const host = normalizeHost(env.SQLSERVER_CONTROL_HOST || '');
   const port = Number(env.SQLSERVER_CONTROL_PORT || 1433) || 1433;
-  const database = String(env.SQLSERVER_CONTROL_DATABASE || 'AI_CHECKOUT').trim().toLowerCase();
+  const database = String(env.SQLSERVER_CONTROL_DATABASE || 'xerocode').trim().toLowerCase();
   const username = String(env.SQLSERVER_CONTROL_USER || '').trim().toLowerCase();
   return { host, port, database, username };
 };
@@ -154,10 +145,7 @@ const ensureLlmConfigTenantSchema = async (pool) => {
   }
 };
 
-let coreTablesReady = false;
-
 export const ensureCoreTables = async (pool) => {
-  if (coreTablesReady) return;
   await pool.request().query(`
     IF OBJECT_ID(N'dbo.tenants', N'U') IS NULL
     BEGIN
@@ -235,25 +223,9 @@ export const ensureCoreTables = async (pool) => {
         model_name NVARCHAR(255) NOT NULL DEFAULT '',
         api_key NVARCHAR(MAX) NULL,
         base_url NVARCHAR(MAX) NULL,
-        is_enabled BIT NOT NULL CONSTRAINT DF_LLM_Config_is_enabled DEFAULT 1,
-        enabled_models NVARCHAR(MAX) NULL,
         updated_at DATETIME2 NULL,
         CONSTRAINT PK_LLM_Config PRIMARY KEY (tenant_id, provider)
       );
-    END
-  `);
-  await pool.request().query(`
-    IF OBJECT_ID(N'dbo.LLM_Config', N'U') IS NOT NULL
-      AND COL_LENGTH('dbo.LLM_Config', 'is_enabled') IS NULL
-    BEGIN
-      ALTER TABLE dbo.LLM_Config ADD is_enabled BIT NOT NULL CONSTRAINT DF_LLM_Config_is_enabled DEFAULT 1;
-    END
-  `);
-  await pool.request().query(`
-    IF OBJECT_ID(N'dbo.LLM_Config', N'U') IS NOT NULL
-      AND COL_LENGTH('dbo.LLM_Config', 'enabled_models') IS NULL
-    BEGIN
-      ALTER TABLE dbo.LLM_Config ADD enabled_models NVARCHAR(MAX) NULL;
     END
   `);
   await ensureLlmConfigTenantSchema(pool).catch((error) => {
@@ -297,7 +269,6 @@ export const ensureCoreTables = async (pool) => {
       CREATE INDEX idx_user_public_api_tokens_lookup ON dbo.user_public_api_tokens (tenant_id, owner_user_id, connection_id);
     END
   `);
-  coreTablesReady = true;
 };
 
 const getOrCreateDefaultTenantId = async () => {
@@ -386,25 +357,21 @@ export const saveConnectionProfile = async (req, res) => {
     effectiveConnector === 'mysql'
       ? buildMysqlConnectionUri({ host: sanitizedHost, port: portNum, database, username, password }, { includePassword: true })
       : buildPreviewConnectionUri({ connector_type: effectiveConnector, host: sanitizedHost, port: portNum, database_name: database, username });
+  const profileKey = makeProfileKey(tenantId, effectiveConnector, sanitizedHost, portNum, database, username);
 
   let pool;
   try {
     pool = await connectToControlSqlServer();
     await ensureCoreTables(pool);
-    // Always create a new row — never MERGE/update an existing profile on POST /save.
-    const blocked = await guardNewResourceCreate(pool, tenantId, 'datasource', { email: ctx.email });
-    if (blocked) return res.status(blocked.status).json(blocked.body);
-
+    const existingProfile = await pool
+      .request()
+      .input('profileKey', sql.NVarChar, profileKey)
+      .query(`SELECT TOP 1 id FROM dbo.connection_profiles WHERE profile_key = @profileKey`);
+    if (!existingProfile.recordset?.length) {
+      const blocked = await guardNewResourceCreate(pool, tenantId, 'datasource');
+      if (blocked) return res.status(blocked.status).json(blocked.body);
+    }
     const profileId = await nextConnectionProfileId(pool);
-    const profileKey = makeProfileKey(
-      tenantId,
-      effectiveConnector,
-      sanitizedHost,
-      portNum,
-      database,
-      username,
-      profileId
-    );
     await pool
       .request()
       .input('profileId', sql.Int, profileId)
@@ -419,30 +386,41 @@ export const saveConnectionProfile = async (req, res) => {
       .input('databaseName', sql.NVarChar, String(database))
       .input('username', sql.NVarChar, String(username))
       .input('passwordValue', sql.NVarChar(sql.MAX), String(password)).query(`
-        INSERT INTO dbo.connection_profiles
-          (id, tenant_id, owner_user_id, visibility, connector_type, friendly_name, host, port, database_name, username, password_value, profile_key, created_at, updated_at)
-        VALUES
-          (@profileId, @tenantId, @ownerUserId, @visibility, @connectorType, @friendlyName, @host, @port, @databaseName, @username, @passwordValue, @profileKey, SYSDATETIME(), SYSDATETIME())
+        MERGE dbo.connection_profiles AS target
+        USING (SELECT @profileKey AS profile_key) AS source
+        ON target.profile_key = source.profile_key
+        WHEN MATCHED THEN
+          UPDATE SET
+            tenant_id = ISNULL(target.tenant_id, @tenantId),
+            owner_user_id = ISNULL(target.owner_user_id, @ownerUserId),
+            visibility = ISNULL(target.visibility, 'tenant_shared'),
+            friendly_name = @friendlyName,
+            host = @host,
+            port = @port,
+            database_name = @databaseName,
+            username = @username,
+            password_value = @passwordValue,
+            updated_at = SYSDATETIME()
+        WHEN NOT MATCHED THEN
+          INSERT (id, tenant_id, owner_user_id, visibility, connector_type, friendly_name, host, port, database_name, username, password_value, profile_key, created_at, updated_at)
+          VALUES (@profileId, @tenantId, @ownerUserId, @visibility, @connectorType, @friendlyName, @host, @port, @databaseName, @username, @passwordValue, @profileKey, SYSDATETIME(), SYSDATETIME());
       `);
 
-    await refreshAndSaveTenantPlanUsage(pool, tenantId);
+    if (!existingProfile.recordset?.length) {
+      await refreshAndSaveTenantPlanUsage(pool, tenantId);
+    }
 
     await logActivity({
       tenantId,
       userId: ownerUserId,
       entityType: 'connection',
-      entityId: String(profileId),
+      entityId: profileKey,
       action: 'connection.create',
       payload: { connectorType: effectiveConnector, friendlyName: String(friendlyName) },
       userAgent: req.headers['user-agent'],
       ipAddress: req.ip,
     });
-    return res.json({
-      ok: true,
-      message: 'Connection details saved successfully.',
-      connectionString,
-      id: profileId,
-    });
+    return res.json({ ok: true, message: 'Connection details saved successfully.', connectionString });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unexpected server error';
     return res.status(500).json({ ok: false, message });
@@ -705,19 +683,10 @@ export const updateConnectionProfile = async (req, res) => {
     const defaultPort = CONNECTOR_DEFAULT_PORTS[effectiveConnector] ?? 3306;
     const portNum = Number(port && String(port).trim().length > 0 ? port : defaultPort);
     if (!Number.isFinite(portNum) || portNum <= 0) return res.status(400).json({ ok: false, message: 'Invalid port.' });
-    const profileIdNum = Number(id);
-    const profileKey = makeProfileKey(
-      tenantId,
-      effectiveConnector,
-      sanitizedHost,
-      portNum,
-      database,
-      username,
-      profileIdNum
-    );
+    const profileKey = makeProfileKey(tenantId, effectiveConnector, sanitizedHost, portNum, database, username);
     await pool
       .request()
-      .input('id', sql.Int, profileIdNum)
+      .input('id', sql.Int, Number(id))
       .input('friendlyName', sql.NVarChar, String(friendlyName))
       .input('host', sql.NVarChar(sql.MAX), sanitizedHost)
       .input('port', sql.Int, portNum)
@@ -1041,7 +1010,7 @@ export const getLlmConfigs = async (req, res) => {
       .request()
       .input('tenantId', sql.Int, Number(tenantId))
       .query(`
-      SELECT provider, model_name, api_key, base_url, is_enabled, enabled_models, updated_at
+      SELECT provider, model_name, api_key, base_url, updated_at
       FROM dbo.LLM_Config
       WHERE tenant_id = @tenantId
       ORDER BY provider ASC
@@ -1060,22 +1029,6 @@ export const saveLlmConfig = async (req, res) => {
   const modelName = String(req.body?.modelName ?? '').trim();
   const apiKey = String(req.body?.apiKey ?? '').trim();
   const baseUrl = String(req.body?.baseUrl ?? '').trim();
-  const isEnabledRaw = req.body?.isEnabled ?? req.body?.enabled;
-  const isEnabled =
-    isEnabledRaw == null
-      ? true
-      : isEnabledRaw === true ||
-        isEnabledRaw === 1 ||
-        String(isEnabledRaw).toLowerCase() === 'true' ||
-        String(isEnabledRaw) === '1';
-  let enabledModelsJson = null;
-  if (Array.isArray(req.body?.enabledModels)) {
-    enabledModelsJson = JSON.stringify(
-      req.body.enabledModels.map((m) => String(m || '').trim()).filter(Boolean)
-    );
-  } else if (typeof req.body?.enabledModels === 'string' && req.body.enabledModels.trim()) {
-    enabledModelsJson = req.body.enabledModels.trim();
-  }
   if (!provider) return res.status(400).json({ ok: false, message: 'provider is required.' });
   if (!modelName) return res.status(400).json({ ok: false, message: 'modelName is required.' });
   let pool;
@@ -1101,23 +1054,15 @@ export const saveLlmConfig = async (req, res) => {
       .input('provider', sql.NVarChar, provider)
       .input('modelName', sql.NVarChar, modelName)
       .input('apiKey', sql.NVarChar(sql.MAX), apiKey || null)
-      .input('baseUrl', sql.NVarChar(sql.MAX), baseUrl || null)
-      .input('isEnabled', sql.Bit, isEnabled ? 1 : 0)
-      .input('enabledModels', sql.NVarChar(sql.MAX), enabledModelsJson).query(`
+      .input('baseUrl', sql.NVarChar(sql.MAX), baseUrl || null).query(`
         MERGE dbo.LLM_Config AS target
         USING (SELECT @tenantId AS tenant_id, @provider AS provider) AS source
         ON target.tenant_id = source.tenant_id AND target.provider = source.provider
         WHEN MATCHED THEN
-          UPDATE SET
-            model_name = @modelName,
-            api_key = @apiKey,
-            base_url = @baseUrl,
-            is_enabled = @isEnabled,
-            enabled_models = @enabledModels,
-            updated_at = SYSDATETIME()
+          UPDATE SET model_name = @modelName, api_key = @apiKey, base_url = @baseUrl, updated_at = SYSDATETIME()
         WHEN NOT MATCHED THEN
-          INSERT (tenant_id, provider, model_name, api_key, base_url, is_enabled, enabled_models, updated_at)
-          VALUES (@tenantId, @provider, @modelName, @apiKey, @baseUrl, @isEnabled, @enabledModels, SYSDATETIME());
+          INSERT (tenant_id, provider, model_name, api_key, base_url, updated_at)
+          VALUES (@tenantId, @provider, @modelName, @apiKey, @baseUrl, SYSDATETIME());
       `);
     return res.json({ ok: true, message: 'LLM configuration saved.' });
   } catch (error) {

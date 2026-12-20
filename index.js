@@ -24,8 +24,6 @@ if (!fs.existsSync(expressPath)) {
 
 const requiredPaths = [
   'server/index.js',
-  'server/financeApp/register.ts',
-  'server/financeApp/db.ts',
   'api/index.js',
   'api/agentStudioWorkflow.js',
   'api/lib/workflowRunOrder.js',

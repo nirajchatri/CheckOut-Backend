@@ -21,7 +21,7 @@ const defaultApiEndpointsConfig = () => ({
 
 const resolveApiEndpointsConfigPath = () => {
   const candidates = [
-    process.env.CHECKOUT_API_ENDPOINTS_CONFIG,
+    process.env.XEROCODE_API_ENDPOINTS_CONFIG,
     path.resolve(configDir, '../../config/api-endpoints.json'),
     path.resolve(configDir, '../config/api-endpoints.json'),
     path.join(configDir, 'api-endpoints.json'),

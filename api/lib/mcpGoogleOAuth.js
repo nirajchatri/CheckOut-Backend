@@ -173,7 +173,7 @@ export async function resolveGoogleAccessToken(creds = {}) {
 
   if (isLikelyGoogleRefreshToken(refresh) && !cfg.configured) {
     throw new Error(
-      'Refresh token is saved but GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET are missing on the API server. Add them to CheckOut-Backend/.env (same OAuth client as OAuth Playground).'
+      'Refresh token is saved but GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET are missing on the API server. Add them to XeroCode-Backend/.env (same OAuth client as OAuth Playground).'
     );
   }
 
@@ -374,7 +374,7 @@ export function formatGoogleScopeDiagnostics(inspection, catalogId = '', opts = 
 
 export function googlePermissionErrorHint(accessToken) {
   const base =
-    'Your OAuth scopes look correct, but Google’s hosted drivemcp.googleapis.com MCP is a restricted developer preview — it often blocks search/create even when Drive API works. CheckOut now uses Drive API v3 automatically for automations. ';
+    'Your OAuth scopes look correct, but Google’s hosted drivemcp.googleapis.com MCP is a restricted developer preview — it often blocks search/create even when Drive API works. XeroCode now uses Drive API v3 automatically for automations. ';
   if (!accessToken) return `${base}Restart the API server and Run again.`;
   return `${base}Click Connect — it should say "Drive API v3 access OK".`;
 }

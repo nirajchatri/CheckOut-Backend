@@ -1,34 +1,20 @@
 {
-  "name": "checkout-backend",
+  "name": "xerocode-backend",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "start": "tsx index.js",
-    "dev": "tsx server/index.js",
-    "cms:db-init": "node api/checkoutCms/db/runInit.js",
-    "cms:db-migrate-saas": "node api/checkoutCms/db/runMigrateSaas.js",
-    "import:rbi-banks": "node scripts/importRbiBanks.js"
+    "start": "node index.js",
+    "dev": "node server/index.js"
   },
   "dependencies": {
-    "@google/genai": "^3.12.0",
-    "@types/express": "^5.0.6",
-    "@types/multer": "^2.3.0",
-    "@types/node": "^26.6.12",
-    "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
-    "googleapis": "^174.0.1",
-    "jsonwebtoken": "^9.0.3",
-    "jszip": "^3.10.2",
     "mongodb": "^7.2.0",
     "mssql": "^12.5.2",
-    "multer": "^1.4.5-lts.2",
     "mysql2": "^3.22.3",
     "nodemailer": "^8.0.7",
-    "pg": "^8.20.0",
-    "tsx": "^4.23.16",
-    "typescript": "^7.1.2"
+    "pg": "^8.20.0"
   }
 }

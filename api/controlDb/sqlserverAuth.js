@@ -60,14 +60,7 @@ const notifyPasswordChanged = async (pool, registeredEmail) => {
   return ' A confirmation was sent to your registered email.';
 };
 
-/** Skip repeated DDL probes after first successful ensure in this process. */
-let authTablesReady = false;
-/** @type {Map<string, { value: { userId: number | null, tenantId: number | null }, expiresAt: number }>} */
-const userTenantContextCache = new Map();
-const USER_TENANT_CONTEXT_TTL_MS = 30_000;
-
 export const ensureSqlServerAuthTables = async (pool) => {
-  if (authTablesReady) return;
   await pool.request().query(`
     IF OBJECT_ID(N'dbo.tenants', N'U') IS NULL
     BEGIN
@@ -201,7 +194,6 @@ export const ensureSqlServerAuthTables = async (pool) => {
       CREATE INDEX idx_signup_verification_email ON dbo.signup_verification_otp(email);
     END
   `);
-  authTablesReady = true;
 };
 
 const nextUserId = async (pool) => {
@@ -271,11 +263,6 @@ export const getOrCreateUserAndTenantByEmail = async (emailRaw, fullNameRaw) => 
   const fullName = String(fullNameRaw || '').trim();
   if (!email) return { userId: null, tenantId: null };
 
-  const cached = userTenantContextCache.get(email);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.value;
-  }
-
   let pool;
   try {
     pool = await connectToControlSqlServer();
@@ -304,10 +291,7 @@ export const getOrCreateUserAndTenantByEmail = async (emailRaw, fullNameRaw) => 
 
     let userId = null;
     const userHit = await pool.request().input('email', sql.NVarChar, email).query(`
-      SELECT TOP 1 id, tenant_id
-      FROM dbo.user_profile
-      WHERE LOWER(LTRIM(RTRIM(email))) = @email
-      ORDER BY id ASC
+      SELECT TOP 1 id, tenant_id FROM dbo.user_profile WHERE email = @email
     `);
     if (userHit.recordset?.length) {
       userId = Number(userHit.recordset[0].id) || null;
@@ -324,51 +308,22 @@ export const getOrCreateUserAndTenantByEmail = async (emailRaw, fullNameRaw) => 
       }
     } else {
       userId = await nextUserId(pool);
-      try {
-        await pool
-          .request()
-          .input('id', sql.Int, userId)
-          .input('tenantId', sql.Int, tenantId)
-          .input('fullName', sql.NVarChar, fullName || email)
-          .input('email', sql.NVarChar, email).query(`
-            INSERT INTO dbo.user_profile (id, tenant_id, full_name, email, created_at, updated_at)
-            VALUES (@id, @tenantId, @fullName, @email, SYSDATETIME(), SYSDATETIME())
-          `);
-      } catch (insertError) {
-        // Race / stale next-id: re-select existing profile or retry with a fresh id.
-        const retryHit = await pool.request().input('email', sql.NVarChar, email).query(`
-          SELECT TOP 1 id, tenant_id
-          FROM dbo.user_profile
-          WHERE LOWER(LTRIM(RTRIM(email))) = @email
-          ORDER BY id ASC
+      await pool
+        .request()
+        .input('id', sql.Int, userId)
+        .input('tenantId', sql.Int, tenantId)
+        .input('fullName', sql.NVarChar, fullName || email)
+        .input('email', sql.NVarChar, email).query(`
+          INSERT INTO dbo.user_profile (id, tenant_id, full_name, email, created_at, updated_at)
+          VALUES (@id, @tenantId, @fullName, @email, SYSDATETIME(), SYSDATETIME())
         `);
-        if (retryHit.recordset?.length) {
-          userId = Number(retryHit.recordset[0].id) || null;
-          const profileTenantId = Number(retryHit.recordset[0].tenant_id) || null;
-          if (profileTenantId) tenantId = profileTenantId;
-        } else {
-          userId = await nextUserId(pool);
-          await pool
-            .request()
-            .input('id', sql.Int, userId)
-            .input('tenantId', sql.Int, tenantId)
-            .input('fullName', sql.NVarChar, fullName || email)
-            .input('email', sql.NVarChar, email).query(`
-              INSERT INTO dbo.user_profile (id, tenant_id, full_name, email, created_at, updated_at)
-              VALUES (@id, @tenantId, @fullName, @email, SYSDATETIME(), SYSDATETIME())
-            `);
-        }
-        void insertError;
-      }
     }
 
     if (tenantId) {
       await assertTenantAllowsLogin(pool, tenantId);
     }
 
-    const value = { userId, tenantId };
-    userTenantContextCache.set(email, { value, expiresAt: Date.now() + USER_TENANT_CONTEXT_TTL_MS });
-    return value;
+    return { userId, tenantId };
   } finally {
     await closeControlSqlServer(pool);
   }
@@ -669,7 +624,7 @@ export const loginWithGithub = async (req, res) => {
     }
 
     const userRes = await fetch('https://api.github.com/user', {
-      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'checkout-ai' },
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'xerocode-ai' },
     });
     const userPayload = await userRes.json().catch(() => ({}));
     if (!userRes.ok) return res.status(401).json({ ok: false, message: 'Unable to fetch GitHub user profile.' });
@@ -677,7 +632,7 @@ export const loginWithGithub = async (req, res) => {
     let email = String(userPayload?.email || '').trim().toLowerCase();
     if (!email) {
       const emailsRes = await fetch('https://api.github.com/user/emails', {
-        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'checkout-ai' },
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/vnd.github+json', 'User-Agent': 'xerocode-ai' },
       });
       const emailsPayload = await emailsRes.json().catch(() => []);
       if (emailsRes.ok && Array.isArray(emailsPayload)) {
@@ -932,8 +887,7 @@ export const getUserProfile = async (req, res) => {
         t.address AS tenant_address
       FROM dbo.user_profile u
       LEFT JOIN dbo.tenants t ON t.id = u.tenant_id
-      WHERE LOWER(LTRIM(RTRIM(u.email))) = @email
-      ORDER BY u.id ASC
+      WHERE u.email = @email
     `);
     if (result.recordset?.length) {
       const row = result.recordset[0];
@@ -992,8 +946,11 @@ export const saveUserProfile = async (req, res) => {
   }
 
   const body = req.body ?? {};
-  // Profile email is identity for the signed-in session — never allow changing it via this endpoint.
-  // (Clients may still send `email` in the body; ignore mismatches instead of 403.)
+  const bodyEmail = String(body.email ?? '').trim().toLowerCase();
+  if (bodyEmail && bodyEmail !== email) {
+    return res.status(403).json({ ok: false, message: 'Cannot update another user profile.' });
+  }
+
   const fullName = String(body.fullName ?? '').trim();
   const phone = String(body.phone ?? '').trim();
   const company = String(body.company ?? '').trim();
@@ -1012,10 +969,7 @@ export const saveUserProfile = async (req, res) => {
     pool = await connectToControlSqlServer();
     await ensureSqlServerAuthTables(pool);
     const existing = await pool.request().input('email', sql.NVarChar, email).query(`
-      SELECT TOP 1 id, tenant_id
-      FROM dbo.user_profile
-      WHERE LOWER(LTRIM(RTRIM(email))) = @email
-      ORDER BY id ASC
+      SELECT TOP 1 id, tenant_id FROM dbo.user_profile WHERE email = @email
     `);
     let id = 0;
     let tenantId = ctx.tenantId != null ? Number(ctx.tenantId) : null;
@@ -1044,17 +998,17 @@ export const saveUserProfile = async (req, res) => {
           WHERE id = @id
         `);
     } else {
-      // Ensure the signed-in user row exists, then update fields (avoids double-insert races).
-      const resolved = await getOrCreateUserAndTenantByEmail(email, fullName);
-      id = Number(resolved.userId) || 0;
-      tenantId = resolved.tenantId != null ? Number(resolved.tenantId) : tenantId;
-      if (!id) {
-        return res.status(500).json({ ok: false, message: 'Unable to create user profile.' });
+      id = await nextUserId(pool);
+      if (!tenantId) {
+        const resolved = await getOrCreateUserAndTenantByEmail(email, fullName);
+        tenantId = resolved.tenantId;
       }
       await pool
         .request()
         .input('id', sql.Int, id)
+        .input('tenantId', sql.Int, tenantId)
         .input('fullName', sql.NVarChar, fullName)
+        .input('email', sql.NVarChar, email)
         .input('phone', sql.NVarChar, phone || null)
         .input('company', sql.NVarChar, company || null)
         .input('address', sql.NVarChar, address || null)
@@ -1065,11 +1019,10 @@ export const saveUserProfile = async (req, res) => {
         .input('discordUrl', sql.NVarChar(sql.MAX), discordUrl || null)
         .input('linkedinUrl', sql.NVarChar(sql.MAX), linkedinUrl || null)
         .input('xUrl', sql.NVarChar(sql.MAX), xUrl || null).query(`
-          UPDATE dbo.user_profile
-          SET full_name = @fullName, phone = @phone, company = @company, address = @address, role_title = @roleTitle, bio = @bio, avatar_url = @avatarUrl,
-              slack_url = @slackUrl, discord_url = @discordUrl, linkedin_url = @linkedinUrl, x_url = @xUrl,
-              updated_at = SYSDATETIME()
-          WHERE id = @id
+          INSERT INTO dbo.user_profile
+            (id, tenant_id, full_name, email, phone, company, address, role_title, bio, avatar_url, slack_url, discord_url, linkedin_url, x_url, created_at, updated_at)
+          VALUES
+            (@id, @tenantId, @fullName, @email, @phone, @company, @address, @roleTitle, @bio, @avatarUrl, @slackUrl, @discordUrl, @linkedinUrl, @xUrl, SYSDATETIME(), SYSDATETIME())
         `);
     }
     if (tenantId) {
