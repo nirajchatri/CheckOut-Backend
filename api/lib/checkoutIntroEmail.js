@@ -1,5 +1,5 @@
 /**
- * Branded XeroCode.ai introduction email (HTML + plain text).
+ * Branded CheckOut introduction email (HTML + plain text).
  * Content references Help Center / platform overview copy.
  */
 
@@ -8,10 +8,10 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const STUDIO_URL = 'https://apps.xerocode.ai';
-export const XEROCODE_EMAIL_LOGO_CID = 'xerocode-logo-light@xerocode.ai';
-export const XEROCODE_INTRO_EMAIL_SUBJECT =
-  'Welcome to XeroCode.ai, Your AI Platform for Agents, Apps & Automations';
+const STUDIO_URL = 'https://apps.checkout.pe';
+export const CHECKOUT_EMAIL_LOGO_CID = 'checkout-logo-light@checkout.pe';
+export const CHECKOUT_INTRO_EMAIL_SUBJECT =
+  'Welcome to CheckOut, Your AI Platform for Agents, Apps & Automations';
 
 /** @param {string} value */
 function escapeHtml(value) {
@@ -25,8 +25,8 @@ function escapeHtml(value) {
 /** @returns {string | null} */
 function resolveLogoPath() {
   const candidates = [
-    path.resolve(__dirname, '../../../XeroCode-Frontend/public/xerocode-logo-light.png'),
-    path.resolve(__dirname, '../../../website/public/xerocode-logo-light.png'),
+    path.resolve(__dirname, '../../../CheckOut-Frontend/public/checkout-logo-light.png'),
+    path.resolve(__dirname, '../../../website/public/checkout-logo-light.png'),
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) return candidate;
@@ -35,12 +35,12 @@ function resolveLogoPath() {
 }
 
 /** @returns {{ cid: string, filename: string, mimeType: string, contentBase64: string } | null} */
-export function loadXeroCodeEmailLogoInline() {
+export function loadCheckOutEmailLogoInline() {
   const logoPath = resolveLogoPath();
   if (!logoPath) return null;
   return {
-    cid: XEROCODE_EMAIL_LOGO_CID,
-    filename: 'xerocode-logo-light.png',
+    cid: CHECKOUT_EMAIL_LOGO_CID,
+    filename: 'checkout-logo-light.png',
     mimeType: 'image/png',
     contentBase64: fs.readFileSync(logoPath).toString('base64'),
   };
@@ -79,19 +79,19 @@ const PLATFORM_FEATURES = [
  *   inlineAttachments: Array<{ cid: string, filename: string, mimeType: string, contentBase64: string }>
  * }}
  */
-export function buildXeroCodeIntroEmail(opts) {
+export function buildCheckOutIntroEmail(opts) {
   const email = String(opts.recipientEmail ?? '').trim().toLowerCase();
   const name = String(opts.recipientName ?? '').trim();
   const greeting = name ? `Hello ${name},` : 'Hello,';
-  const subject = XEROCODE_INTRO_EMAIL_SUBJECT;
-  const logoInline = loadXeroCodeEmailLogoInline();
-  const logoSrc = logoInline ? `cid:${logoInline.cid}` : `${STUDIO_URL}/xerocode-logo-light.png`;
+  const subject = CHECKOUT_INTRO_EMAIL_SUBJECT;
+  const logoInline = loadCheckOutEmailLogoInline();
+  const logoSrc = logoInline ? `cid:${logoInline.cid}` : `${STUDIO_URL}/checkout-logo-light.png`;
 
   const introParagraphs = [
-    'Thank you for connecting with us. We are excited to introduce you to XeroCode.ai — an agentic development platform that helps teams build data-backed applications, workflows, dashboards, and APIs from one unified workspace.',
-    'With XeroCode.ai you can connect databases and files (MySQL, SQL Server, PostgreSQL, MongoDB, Excel), design agents and automations on visual canvases, build applications and dashboards with AI assistance, and expose REST APIs — all without heavy coding.',
+    'Thank you for connecting with us. We are excited to introduce you to CheckOut — an agentic development platform that helps teams build data-backed applications, workflows, dashboards, and APIs from one unified workspace.',
+    'With CheckOut you can connect databases and files (MySQL, SQL Server, PostgreSQL, MongoDB, Excel), design agents and automations on visual canvases, build applications and dashboards with AI assistance, and expose REST APIs — all without heavy coding.',
     'Most teams begin with Data Sources, then choose Applications, Agents, Dashboards, or Automations depending on the outcome they need. Data Sources feed Applications, Dashboards, and API Builder, while Agents and Automations orchestrate LLM, API, and MCP nodes to automate work end to end.',
-    'Whether you want to publish a customer-facing agent, ship an internal dashboard, or automate repetitive tasks with Google Drive, Gmail, and Sheets, XeroCode.ai gives you the tools to move from idea to production faster.',
+    'Whether you want to publish a customer-facing agent, ship an internal dashboard, or automate repetitive tasks with Google Drive, Gmail, and Sheets, CheckOut gives you the tools to move from idea to production faster.',
     'If you have any questions, simply reply to this email — our team is here to help you get started.',
   ];
 
@@ -101,13 +101,13 @@ export function buildXeroCodeIntroEmail(opts) {
     greeting,
     '',
     ...introParagraphs.map((p) => `${p}\n`),
-    'What you can build with XeroCode.ai:',
+    'What you can build with CheckOut:',
     ...featureLines,
     '',
-    `Open XeroCode Studio: ${STUDIO_URL}`,
+    `Open CheckOut Studio: ${STUDIO_URL}`,
     '',
     'Best regards,',
-    'The XeroCode.ai Team',
+    'The CheckOut Team',
   ].join('\n');
 
   const featureRows = PLATFORM_FEATURES.map(
@@ -132,13 +132,13 @@ export function buildXeroCodeIntroEmail(opts) {
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
 <body style="margin:0;padding:0;background:#f3f2ef;font-family:'Segoe UI',Helvetica Neue,Arial,sans-serif;">
   <div style="background:#ffffff;border-bottom:1px solid #e0e0dc;padding:14px 24px;">
-    <img src="${logoSrc}" alt="XeroCode.ai" width="160" height="38" style="display:block;height:38px;width:auto;max-width:160px;border:0;" />
+    <img src="${logoSrc}" alt="CheckOut" width="160" height="38" style="display:block;height:38px;width:auto;max-width:160px;border:0;" />
   </div>
   <div style="max-width:640px;margin:0 auto;padding:24px 20px 32px;">
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-bottom:20px;">
       <tr>
         <td style="vertical-align:middle;">
-          <div style="font-size:13px;font-weight:700;color:#1d1d1b;">XeroCode Platform Update</div>
+          <div style="font-size:13px;font-weight:700;color:#1d1d1b;">CheckOut Platform Update</div>
           <div style="font-size:12px;color:#666663;margin-top:4px;line-height:1.4;">
             One introduction to the agent platform for applications, agents, dashboards, and APIs
           </div>
@@ -151,7 +151,7 @@ export function buildXeroCodeIntroEmail(opts) {
         Welcome
       </div>
       <h1 style="margin:0 0 12px;font-size:24px;line-height:1.3;font-weight:700;color:#ffffff;">
-        Welcome to XeroCode.ai
+        Welcome to CheckOut
       </h1>
       <p style="margin:0;font-size:15px;line-height:1.55;color:rgba(249,248,246,0.88);">
         The agent platform for building data-backed applications, workflows, dashboards, and APIs without heavy coding.
@@ -167,7 +167,7 @@ export function buildXeroCodeIntroEmail(opts) {
         Get started with your first agent, dashboard, or automation today.
       </p>
       <a href="${STUDIO_URL}" style="display:inline-block;background:#0a66c2;color:#ffffff;padding:12px 22px;border-radius:24px;text-decoration:none;font-weight:700;font-size:14px;">
-        Open XeroCode Studio
+        Open CheckOut Studio
       </a>
     </div>
 
@@ -182,7 +182,7 @@ export function buildXeroCodeIntroEmail(opts) {
 
     <p style="margin:0 0 4px;font-size:15px;line-height:1.55;color:#1d1d1b;">
       Best regards,<br />
-      <strong>The XeroCode.ai Team</strong>
+      <strong>The CheckOut Team</strong>
     </p>
     <p style="margin:20px 0 0;font-size:12px;line-height:1.5;color:#666663;">
       <a href="${STUDIO_URL}" style="color:#0a66c2;text-decoration:none;">${STUDIO_URL}</a>

@@ -1,6 +1,27 @@
 import sql from 'mssql';
 import { ensurePlatformPricingTable } from '../platformPricing.js';
 import { ensureTenantUserManagementTables } from '../tenantUserManagement.js';
+import { isPlatformSuperAdminEmail } from './platformSuperAdmin.js';
+
+/** Platform super-admin is never blocked by subscription caps. */
+export function shouldBypassPlanLimits(emailOrOptions) {
+  if (emailOrOptions && typeof emailOrOptions === 'object') {
+    return isPlatformSuperAdminEmail(emailOrOptions.email);
+  }
+  return isPlatformSuperAdminEmail(emailOrOptions);
+}
+
+function unlimitedCaps() {
+  return {
+    application: 999,
+    agent: 999,
+    dashboard: 999,
+    datasource: 999,
+    automation: 999,
+    api: 999,
+    user: 999,
+  };
+}
 
 export const RESOURCE_TYPES = [
   'application',
@@ -202,14 +223,25 @@ export async function getTenantPlanContext(pool, tenantId) {
   };
 }
 
-export async function assertTenantCanCreate(pool, tenantId, resourceType) {
+export async function assertTenantCanCreate(pool, tenantId, resourceType, options = {}) {
   const type = String(resourceType || '').trim().toLowerCase();
   if (!RESOURCE_TYPES.includes(type)) {
     throw new Error(`Unknown resource type: ${resourceType}`);
   }
-  const ctx = await getTenantPlanContext(pool, tenantId);
   const usage = await countTenantResourceUsage(pool, tenantId);
   const used = usage[type] ?? 0;
+  if (shouldBypassPlanLimits(options)) {
+    return {
+      allowed: true,
+      bypassed: true,
+      resourceType: type,
+      used,
+      limit: 999,
+      planId: 'enterprise',
+      planLabel: 'Platform Admin',
+    };
+  }
+  const ctx = await getTenantPlanContext(pool, tenantId);
   const limit = ctx.caps[type] ?? 1;
   if (limit >= 999) {
     return { allowed: true, resourceType: type, used, limit, planId: ctx.planId, planLabel: ctx.planLabel };
@@ -231,9 +263,9 @@ export async function assertTenantCanCreate(pool, tenantId, resourceType) {
   return { allowed: true, resourceType: type, used, limit, planId: ctx.planId, planLabel: ctx.planLabel };
 }
 
-export async function guardNewResourceCreate(pool, tenantId, resourceType) {
+export async function guardNewResourceCreate(pool, tenantId, resourceType, options = {}) {
   try {
-    await assertTenantCanCreate(pool, tenantId, resourceType);
+    await assertTenantCanCreate(pool, tenantId, resourceType, options);
     return null;
   } catch (error) {
     if (error instanceof PlanLimitError) {
@@ -313,8 +345,21 @@ export async function refreshAndSaveTenantPlanUsage(pool, tenantId) {
   return { ctx, usage };
 }
 
-export async function getTenantPlanUsageSnapshot(pool, tenantId) {
+export async function getTenantPlanUsageSnapshot(pool, tenantId, options = {}) {
   const { ctx, usage } = await refreshAndSaveTenantPlanUsage(pool, tenantId);
+  if (shouldBypassPlanLimits(options)) {
+    const limits = unlimitedCaps();
+    const atLimit = {};
+    for (const type of RESOURCE_TYPES) atLimit[type] = false;
+    return {
+      subscriptionPlan: ctx.planId,
+      planLabel: 'Platform Admin',
+      usage,
+      limits,
+      atLimit,
+      planLimitsBypassed: true,
+    };
+  }
   const atLimit = {};
   for (const type of RESOURCE_TYPES) {
     const limit = ctx.caps[type] ?? 1;

@@ -100,7 +100,7 @@ function toBase64Url(str) {
 export async function sendEmailViaGmailApi(token, { to, subject, body, htmlBody, from, inlineAttachments }) {
   const toAddr = String(to ?? '').trim();
   if (!toAddr) throw new Error('Recipient email (to) is required.');
-  const subj = String(subject ?? '').trim() || 'Welcome to XeroCode.ai, Your AI Platform for Agents, Apps & Automations';
+  const subj = String(subject ?? '').trim() || 'Welcome to CheckOut, Your AI Platform for Agents, Apps & Automations';
   const textBody = String(body ?? '').trim();
   const html = String(htmlBody ?? '').trim();
   if (!textBody && !html) throw new Error('Email body is required.');
@@ -157,7 +157,7 @@ export async function sendEmailViaGmailApi(token, { to, subject, body, htmlBody,
     ].join('\r\n');
     topContentType = `multipart/alternative; boundary="${altBoundary}"`;
   } else if (html) {
-    const boundary = `xerocode_${Date.now().toString(36)}`;
+    const boundary = `checkout_${Date.now().toString(36)}`;
     mimeBody = [
       `--${boundary}`,
       'Content-Type: text/plain; charset=utf-8',
@@ -219,7 +219,7 @@ export async function executeGmailToolViaRestFallback(token, toolName, args) {
       messageId: sent.id,
       threadId: sent.threadId,
       to,
-      subject: subject || 'Introduction to XeroCode.ai',
+      subject: subject || 'Introduction to CheckOut',
     },
     null,
     2

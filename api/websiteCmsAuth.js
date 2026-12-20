@@ -3,6 +3,7 @@ import sql from 'mssql';
 import { getSmtpConfig, sendMail } from './lib/smtpMail.js';
 import { closeControlSqlServer, connectToControlSqlServer } from './controlDb/sqlserver.js';
 import { ensureSqlServerAuthTables } from './controlDb/sqlserverAuth.js';
+import { isPlatformSuperAdminEmail } from './lib/platformSuperAdmin.js';
 
 const CMS_SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -23,7 +24,7 @@ const verifyPassword = (password, storedHash) => {
 const generateNumericOtp = () => String(Math.floor(100000 + Math.random() * 900000));
 
 const cmsSessionSecret = () =>
-  String(process.env.WEBSITE_CMS_SESSION_SECRET || process.env.SESSION_SECRET || 'xerocode-cms-dev-secret').trim();
+  String(process.env.WEBSITE_CMS_SESSION_SECRET || process.env.SESSION_SECRET || 'checkout-cms-dev-secret').trim();
 
 const parseAllowlist = () =>
   String(process.env.WEBSITE_CMS_ADMIN_EMAILS || '')
@@ -96,7 +97,7 @@ async function insertCmsOtp(pool, email, otpCode) {
 
 async function sendCmsOtpEmail(toEmail, otpCode, smtp) {
   const code = String(otpCode ?? '').trim();
-  const subject = 'Your XeroCode website CMS verification code';
+  const subject = 'Your CheckOut website CMS verification code';
   const text = `Your CMS verification code is ${code}. It is valid for 10 minutes.`;
   const html = `<p>Your CMS verification code is <strong>${code}</strong>.</p><p>It is valid for 10 minutes.</p>`;
   await sendMail({ to: toEmail, subject, text, html, smtp });
@@ -133,11 +134,22 @@ export function verifyCmsSessionFromRequest(req) {
 
 export function requireCmsAdmin(req, res) {
   const admin = verifyCmsSessionFromRequest(req);
-  if (!admin) {
-    res.status(401).json({ ok: false, message: 'CMS admin sign-in required.' });
-    return null;
+  if (admin) return admin;
+
+  // CheckOut Admin studio session — platform super-admin may manage website CMS.
+  const studioEmail = String(req.context?.email || req.headers['x-user-email'] || '')
+    .trim()
+    .toLowerCase();
+  if (studioEmail && isPlatformSuperAdminEmail(studioEmail)) {
+    return {
+      email: studioEmail,
+      fullName: String(req.context?.fullName || studioEmail.split('@')[0]),
+      viaStudio: true,
+    };
   }
-  return admin;
+
+  res.status(401).json({ ok: false, message: 'CMS admin sign-in required.' });
+  return null;
 }
 
 /** POST /api/website/cms/auth/status */

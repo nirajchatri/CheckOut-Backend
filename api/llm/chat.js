@@ -282,6 +282,50 @@ export const invokeLlmChat = async ({
       return { reply: text };
     }
 
+    if (provider === 'xai' || provider === 'grok') {
+      const key = configuredApiKey || process.env.XAI_API_KEY || process.env.GROK_API_KEY;
+      if (!key) {
+        throw new Error('XAI_API_KEY is missing.');
+      }
+      const base = configuredBaseUrl || 'https://api.x.ai';
+      let xaiUserContent = /** @type {string | object[]} */ (finalUserContent);
+      if (attachments.length > 0) {
+        xaiUserContent = [{ type: 'text', text: finalUserContent }];
+        for (const a of attachments) {
+          xaiUserContent.push({
+            type: 'image_url',
+            image_url: { url: `data:${a.mimeType};base64,${a.dataBase64}` },
+          });
+        }
+      }
+      const payload = {
+        model: configuredModel,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: xaiUserContent },
+        ],
+        temperature: expectJson ? 0.2 : 0.4,
+        max_tokens: maxTokens,
+      };
+      if (expectJson) {
+        payload.response_format = { type: 'json_object' };
+      }
+      const r = await fetch(`${base.replace(/\/$/, '')}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${key}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      const j = await r.json().catch(() => ({}));
+      const text = String(j?.choices?.[0]?.message?.content || '').trim();
+      if (!r.ok || !text) {
+        throw new Error(j?.error?.message || 'Grok (xAI) model failed to generate response.');
+      }
+      return { reply: text };
+    }
+
     const unsupported = new Error(`Unsupported provider: ${provider}`);
     unsupported.status = 400;
     throw unsupported;
@@ -401,6 +445,27 @@ export const testLlmConfig = async (req, res) => {
         throw new Error(j?.error?.message || 'DeepSeek test failed.');
       }
       return res.json({ ok: true, message: 'DeepSeek connection successful.' });
+    }
+
+    if (provider === 'xai' || provider === 'grok') {
+      const base = (baseUrl || 'https://api.x.ai').replace(/\/$/, '');
+      const r = await fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model,
+          messages: [{ role: 'user', content: 'Respond with: OK' }],
+          max_tokens: 8,
+        }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        throw new Error(j?.error?.message || 'Grok (xAI) test failed.');
+      }
+      return res.json({ ok: true, message: 'Grok (xAI) connection successful.' });
     }
 
     return res.status(400).json({ ok: false, message: `Unsupported provider: ${provider}` });

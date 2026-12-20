@@ -1,0 +1,1181 @@
+import crypto from 'crypto';
+import type { Express, Request, Response, NextFunction } from 'express';
+import { ensureAuthTables, getPool, sql } from './db.js';
+
+const SESSION_COOKIE = 'checkout_app_session';
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+type SessionRecord = {
+  id: string;
+  userId: number;
+  expiresAt: number;
+  createdAt: number;
+  lastActiveAt: number;
+  userAgent: string;
+  ip: string;
+  label: string;
+};
+
+/** token → session metadata (in-memory; shared across browsers on this server) */
+const sessions = new Map<string, SessionRecord>();
+
+const DEVICE_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
+async function issueDeviceToken(pool: sql.ConnectionPool, userId: number): Promise<string> {
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + DEVICE_TOKEN_TTL_MS);
+  await pool
+    .request()
+    .input('token', sql.NVarChar(128), token)
+    .input('userId', sql.Int, userId)
+    .input('expiresAt', sql.DateTime2, expiresAt).query(`
+      INSERT INTO dbo.app_device_tokens (token, user_id, expires_at, created_at)
+      VALUES (@token, @userId, @expiresAt, SYSDATETIME())
+    `);
+  return token;
+}
+
+async function findValidDeviceToken(
+  pool: sql.ConnectionPool,
+  token: string
+): Promise<{ userId: number } | null> {
+  if (!token) return null;
+  const result = await pool
+    .request()
+    .input('token', sql.NVarChar(128), token).query(`
+      SELECT TOP 1 user_id AS userId, expires_at AS expiresAt
+      FROM dbo.app_device_tokens
+      WHERE token = @token
+    `);
+  const row = result.recordset?.[0];
+  if (!row) return null;
+  if (new Date(row.expiresAt).getTime() < Date.now()) {
+    await pool.request().input('token', sql.NVarChar(128), token).query(`
+      DELETE FROM dbo.app_device_tokens WHERE token = @token
+    `);
+    return null;
+  }
+  return { userId: Number(row.userId) };
+}
+
+async function touchDeviceToken(pool: sql.ConnectionPool, token: string): Promise<void> {
+  const expiresAt = new Date(Date.now() + DEVICE_TOKEN_TTL_MS);
+  await pool
+    .request()
+    .input('token', sql.NVarChar(128), token)
+    .input('expiresAt', sql.DateTime2, expiresAt).query(`
+      UPDATE dbo.app_device_tokens
+      SET expires_at = @expiresAt, last_used_at = SYSDATETIME()
+      WHERE token = @token
+    `);
+}
+
+async function upsertUserPin(pool: sql.ConnectionPool, userId: number, pinHash: string): Promise<void> {
+  await pool
+    .request()
+    .input('userId', sql.Int, userId)
+    .input('pinHash', sql.NVarChar(128), pinHash).query(`
+      MERGE dbo.app_user_pin AS target
+      USING (SELECT @userId AS user_id) AS source
+        ON target.user_id = source.user_id
+      WHEN MATCHED THEN
+        UPDATE SET pin_hash = @pinHash, updated_at = SYSDATETIME()
+      WHEN NOT MATCHED THEN
+        INSERT (user_id, pin_hash, updated_at) VALUES (@userId, @pinHash, SYSDATETIME());
+    `);
+}
+
+async function clearUserPin(pool: sql.ConnectionPool, userId: number): Promise<void> {
+  await pool.request().input('userId', sql.Int, userId).query(`
+    DELETE FROM dbo.app_user_pin WHERE user_id = @userId
+  `);
+}
+
+async function verifyUserPin(
+  pool: sql.ConnectionPool,
+  userId: number,
+  pinHash: string
+): Promise<boolean> {
+  const result = await pool
+    .request()
+    .input('userId', sql.Int, userId)
+    .input('pinHash', sql.NVarChar(128), pinHash).query(`
+      SELECT TOP 1 1 AS ok
+      FROM dbo.app_user_pin
+      WHERE user_id = @userId AND pin_hash = @pinHash
+    `);
+  return !!result.recordset?.length;
+}
+async function pruneExpiredDeviceTokens(pool: sql.ConnectionPool): Promise<void> {
+  await pool.request().query(`
+    DELETE FROM dbo.app_device_tokens WHERE expires_at < SYSDATETIME()
+  `);
+}
+
+function clientIp(req: Request): string {
+  const forwarded = String(req.headers['x-forwarded-for'] || '')
+    .split(',')[0]
+    .trim();
+  if (forwarded) return forwarded;
+  return String(req.socket?.remoteAddress || req.ip || '').replace(/^::ffff:/, '') || 'unknown';
+}
+
+function sessionLabelFromUa(ua: string): string {
+  if (!ua) return 'Unknown device';
+  let browser = 'Browser';
+  if (/Edg\//i.test(ua)) {
+    const m = ua.match(/Edg\/(\d+)/);
+    browser = m ? `Edge ${m[1]}` : 'Edge';
+  } else if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) {
+    const m = ua.match(/Chrome\/(\d+)/);
+    browser = m ? `Chrome ${m[1]}` : 'Chrome';
+  } else if (/Firefox\//i.test(ua)) {
+    const m = ua.match(/Firefox\/(\d+)/);
+    browser = m ? `Firefox ${m[1]}` : 'Firefox';
+  } else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) {
+    const m = ua.match(/Version\/(\d+)/);
+    browser = m ? `Safari ${m[1]}` : 'Safari';
+  }
+
+  let os = '';
+  if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS';
+  else if (/Android/i.test(ua)) os = 'Android';
+  else if (/Mac OS X/i.test(ua)) os = 'macOS';
+  else if (/Windows/i.test(ua)) os = 'Windows';
+  else if (/Linux/i.test(ua)) os = 'Linux';
+
+  return os ? `${browser} · ${os}` : browser;
+}
+
+function publicSession(token: string, record: SessionRecord, currentToken: string | undefined) {
+  return {
+    id: record.id,
+    label: record.label,
+    ip: record.ip,
+    userAgent: record.userAgent,
+    createdAt: new Date(record.createdAt).toISOString(),
+    lastActiveAt: new Date(record.lastActiveAt).toISOString(),
+    current: token === currentToken,
+  };
+}
+
+export type AuthUser = {
+  id: number;
+  mobile: string;
+  fullName: string;
+  email: string | null;
+  role: string;
+  accountStatus: string;
+  lastLoginAt: string | null;
+  createdAt: string | null;
+  username?: string;
+  avatarUrl?: string | null;
+  /** False for Google / OTP accounts until a password is set */
+  hasPassword?: boolean;
+};
+
+function envValue(name: string, fallback = ''): string {
+  let value = String(process.env[name] ?? fallback).trim();
+  if (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'"))
+  ) {
+    value = value.slice(1, -1);
+  }
+  return value;
+}
+
+function normalizeMobile(value: unknown): string | null {
+  const digits = String(value ?? '')
+    .replace(/\D/g, '')
+    .slice(-10);
+  if (!/^[6-9]\d{9}$/.test(digits)) return null;
+  return digits;
+}
+
+function normalizeEmail(value: unknown): string | null {
+  const email = String(value ?? '')
+    .trim()
+    .toLowerCase();
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+  return email;
+}
+
+function generateOtp(): string {
+  return String(Math.floor(100000 + Math.random() * 900000));
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const digest = crypto.createHash('sha256').update(`${salt}:${password}`, 'utf8').digest('hex');
+  return `${salt}:${digest}`;
+}
+
+function verifyPassword(password: string, storedHash: string | null | undefined): boolean {
+  const parts = String(storedHash || '').split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expected] = parts;
+  const digest = crypto.createHash('sha256').update(`${salt}:${password}`, 'utf8').digest('hex');
+  return digest === expected;
+}
+
+function parseCookies(header: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!header) return out;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = decodeURIComponent(part.slice(idx + 1).trim());
+    out[key] = val;
+  }
+  return out;
+}
+
+function issueSessionCookie(req: Request, res: Response, userId: number): string {
+  const cookies = parseCookies(req.headers.cookie);
+  const previous = cookies[SESSION_COOKIE];
+  if (previous) sessions.delete(previous);
+
+  const sessionToken = crypto.randomBytes(32).toString('hex');
+  const now = Date.now();
+  const userAgent = String(req.headers['user-agent'] || '');
+  sessions.set(sessionToken, {
+    id: crypto.randomBytes(16).toString('hex'),
+    userId,
+    expiresAt: now + SESSION_TTL_MS,
+    createdAt: now,
+    lastActiveAt: now,
+    userAgent,
+    ip: clientIp(req),
+    label: sessionLabelFromUa(userAgent),
+  });
+  res.setHeader(
+    'Set-Cookie',
+    `${SESSION_COOKIE}=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`
+  );
+  return sessionToken;
+}
+
+async function issueSession(
+  req: Request,
+  res: Response,
+  userId: number
+): Promise<{ sessionToken: string; deviceToken: string }> {
+  const pool = await getPool();
+  await ensureAuthTables(pool);
+  const sessionToken = issueSessionCookie(req, res, userId);
+  const deviceToken = await issueDeviceToken(pool, userId);
+  return { sessionToken, deviceToken };
+}
+
+function clearSession(req: Request, res: Response) {
+  const cookies = parseCookies(req.headers.cookie);
+  const token = cookies[SESSION_COOKIE];
+  if (token) sessions.delete(token);
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+}
+
+function pruneExpiredSessions() {
+  const now = Date.now();
+  for (const [token, record] of sessions) {
+    if (record.expiresAt < now) sessions.delete(token);
+  }
+}
+
+function listSessionsForUser(userId: number, currentToken: string | undefined) {
+  pruneExpiredSessions();
+  const rows: ReturnType<typeof publicSession>[] = [];
+  for (const [token, record] of sessions) {
+    if (record.userId !== userId) continue;
+    rows.push(publicSession(token, record, currentToken));
+  }
+  rows.sort((a, b) => {
+    if (a.current !== b.current) return a.current ? -1 : 1;
+    return new Date(b.lastActiveAt).getTime() - new Date(a.lastActiveAt).getTime();
+  });
+  return rows;
+}
+
+function splitName(fullName: string): { firstName: string; lastName: string } {
+  const parts = fullName.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return { firstName: '', lastName: '' };
+  if (parts.length === 1) return { firstName: parts[0], lastName: '' };
+  return { firstName: parts[0], lastName: parts.slice(1).join(' ') };
+}
+
+function joinName(row: Record<string, unknown>): string {
+  return [row.firstName, row.middleName, row.lastName]
+    .map((part) => String(part || '').trim())
+    .filter(Boolean)
+    .join(' ');
+}
+
+function mapUser(row: Record<string, unknown>): AuthUser {
+  const username = String(row.username || '');
+  const mobileCol = normalizeMobile(row.mobile);
+  const mobileFromUsername = normalizeMobile(username.includes('@') ? '' : username);
+  const mobile = mobileCol || mobileFromUsername || '';
+  const email =
+    normalizeEmail(row.email) ||
+    (username.includes('@') ? normalizeEmail(username) : null) ||
+    null;
+  const password = row.password != null ? String(row.password).trim() : '';
+  return {
+    id: Number(row.id) || 0,
+    mobile,
+    fullName: joinName(row) || username || 'User',
+    email,
+    role: String(row.role || 'common'),
+    accountStatus: row.plan != null ? String(row.plan) : 'active',
+    lastLoginAt: null,
+    createdAt: row.createdAt ? new Date(String(row.createdAt)).toISOString() : null,
+    username,
+    avatarUrl: row.avatar != null ? String(row.avatar) : null,
+    hasPassword: password.length > 0,
+  };
+}
+
+const USER_SELECT = `
+  id, username, firstName, lastName, middleName, password, avatar, totalBalance,
+  authUserId, role, createdAt, [plan], trialEndsAt, mobile
+`;
+
+async function nextUserId(pool: sql.ConnectionPool): Promise<number> {
+  const result = await pool.request().query(`SELECT ISNULL(MAX(id), 0) + 1 AS nextId FROM dbo.Users`);
+  return Number(result.recordset?.[0]?.nextId) || 1;
+}
+
+async function findUserByMobile(pool: sql.ConnectionPool, mobile: string) {
+  const result = await pool
+    .request()
+    .input('mobile', sql.NVarChar, mobile)
+    .input('mobilePlus', sql.NVarChar, `+91${mobile}`).query(`
+      SELECT TOP 1 ${USER_SELECT}
+      FROM dbo.Users
+      WHERE mobile = @mobile
+         OR username = @mobile OR username = @mobilePlus
+         OR REPLACE(REPLACE(ISNULL(username, ''), '+91', ''), ' ', '') = @mobile
+    `);
+  return result.recordset?.[0] || null;
+}
+
+async function findUserByEmail(pool: sql.ConnectionPool, email: string) {
+  const result = await pool.request().input('email', sql.NVarChar, email).query(`
+    SELECT TOP 1 ${USER_SELECT}
+    FROM dbo.Users
+    WHERE LOWER(LTRIM(RTRIM(username))) = @email
+  `);
+  return result.recordset?.[0] || null;
+}
+
+async function findUserByAuthUserId(pool: sql.ConnectionPool, authUserId: string) {
+  const result = await pool.request().input('authUserId', sql.NVarChar, authUserId).query(`
+    SELECT TOP 1 ${USER_SELECT}
+    FROM dbo.Users
+    WHERE authUserId = @authUserId
+  `);
+  return result.recordset?.[0] || null;
+}
+
+async function findUserById(pool: sql.ConnectionPool, id: number) {
+  const result = await pool.request().input('id', sql.Int, id).query(`
+    SELECT TOP 1 ${USER_SELECT}
+    FROM dbo.Users
+    WHERE id = @id
+  `);
+  return result.recordset?.[0] || null;
+}
+
+async function insertUser(
+  pool: sql.ConnectionPool,
+  input: {
+    username: string;
+    firstName: string;
+    lastName: string;
+    password?: string | null;
+    avatar?: string | null;
+    authUserId?: string | null;
+    role?: string;
+    plan?: string | null;
+    mobile?: string | null;
+  }
+) {
+  const id = await nextUserId(pool);
+  const mobile = normalizeMobile(input.mobile) || normalizeMobile(input.username.includes('@') ? '' : input.username);
+  const insert = await pool
+    .request()
+    .input('id', sql.Int, id)
+    .input('username', sql.NVarChar, input.username)
+    .input('firstName', sql.NVarChar, input.firstName || null)
+    .input('lastName', sql.NVarChar, input.lastName || null)
+    .input('password', sql.NVarChar, input.password || null)
+    .input('avatar', sql.NVarChar, input.avatar || null)
+    .input('authUserId', sql.NVarChar, input.authUserId || null)
+    .input('role', sql.NVarChar, input.role || 'common')
+    .input('plan', sql.NVarChar, input.plan || 'plus')
+    .input('mobile', sql.NVarChar, mobile).query(`
+      INSERT INTO dbo.Users (
+        id, username, firstName, lastName, middleName, password, avatar, totalBalance,
+        authUserId, role, createdAt, defaultCategoryId, [plan], trialEndsAt, firstBudgetPlanAt, appStoreAccountToken,
+        mobile
+      )
+      OUTPUT INSERTED.id, INSERTED.username, INSERTED.firstName, INSERTED.lastName, INSERTED.middleName,
+             INSERTED.password, INSERTED.avatar, INSERTED.totalBalance, INSERTED.authUserId, INSERTED.role,
+             INSERTED.createdAt, INSERTED.[plan], INSERTED.trialEndsAt, INSERTED.mobile
+      VALUES (
+        @id, @username, @firstName, @lastName, NULL, @password, @avatar, 0,
+        @authUserId, @role, SYSDATETIME(), NULL, @plan, NULL, NULL, NEWID(),
+        @mobile
+      )
+    `);
+  return insert.recordset?.[0] || null;
+}
+
+async function getSessionUser(req: Request): Promise<AuthUser | null> {
+  const cookies = parseCookies(req.headers.cookie);
+  const token = cookies[SESSION_COOKIE];
+  if (!token) return null;
+  const session = sessions.get(token);
+  if (!session || session.expiresAt < Date.now()) {
+    if (session) sessions.delete(token);
+    return null;
+  }
+  session.lastActiveAt = Date.now();
+  const pool = await getPool();
+  await ensureAuthTables(pool);
+  const row = await findUserById(pool, session.userId);
+  if (!row) return null;
+  return mapUser(row);
+}
+
+export async function requireAuth(req: Request, res: Response, next: NextFunction) {
+  try {
+    const user = await getSessionUser(req);
+    if (!user) return res.status(401).json({ ok: false, message: 'Sign in required.' });
+    (req as Request & { authUser?: AuthUser }).authUser = user;
+    next();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Auth failed.';
+    return res.status(500).json({ ok: false, message });
+  }
+}
+
+export async function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  try {
+    const user = await getSessionUser(req);
+    if (!user) return res.status(401).json({ ok: false, message: 'Sign in required.' });
+    if (String(user.role).toLowerCase() !== 'admin') {
+      return res.status(403).json({ ok: false, message: 'Admin access required.' });
+    }
+    (req as Request & { authUser?: AuthUser }).authUser = user;
+    next();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Auth failed.';
+    return res.status(500).json({ ok: false, message });
+  }
+}
+
+function backendApiOrigin(): string {
+  const configured = envValue('BACKEND_API_ORIGIN');
+  if (configured) return configured.replace(/\/$/, '');
+  const port = envValue('API_PORT', '8787') || '8787';
+  return `http://127.0.0.1:${port}`;
+}
+
+function sanitizeReturnTo(returnTo: string): string {
+  if (!returnTo || !returnTo.startsWith('/') || returnTo.startsWith('//')) return '/';
+  return returnTo;
+}
+
+export function registerAuthRoutes(app: Express) {
+  app.get('/api/auth/health', async (_req, res) => {
+    try {
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      const db = await pool.request().query('SELECT DB_NAME() AS db');
+      const users = await pool.request().query('SELECT COUNT(*) AS n FROM dbo.Users');
+      return res.json({
+        ok: true,
+        database: db.recordset?.[0]?.db || null,
+        userCount: Number(users.recordset?.[0]?.n || 0),
+        googleOAuthVia: backendApiOrigin(),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Database unavailable.';
+      return res.status(503).json({ ok: false, message });
+    }
+  });
+
+  app.post('/api/auth/register', async (req, res) => {
+    const mobile = normalizeMobile(req.body?.mobile ?? req.body?.phone);
+    const password = String(req.body?.password ?? '');
+    const fullName = String(req.body?.fullName ?? req.body?.name ?? '').trim();
+    const email = normalizeEmail(req.body?.email);
+
+    if (!fullName) {
+      return res.status(400).json({ ok: false, message: 'Enter your full name.' });
+    }
+    if (!mobile) {
+      return res.status(400).json({ ok: false, message: 'Enter a valid 10-digit mobile number.' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ ok: false, message: 'Password must be at least 6 characters.' });
+    }
+
+    try {
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+
+      if (await findUserByMobile(pool, mobile)) {
+        return res.status(409).json({
+          ok: false,
+          message: 'An account with this mobile number already exists. Sign in instead.',
+        });
+      }
+      if (email && (await findUserByEmail(pool, email))) {
+        return res.status(409).json({
+          ok: false,
+          message: 'An account with this email already exists. Sign in instead.',
+        });
+      }
+
+      const { firstName, lastName } = splitName(fullName);
+      const row = await insertUser(pool, {
+        username: mobile,
+        firstName,
+        lastName,
+        password: hashPassword(password),
+        authUserId: email || mobile,
+        role: 'common',
+        plan: 'plus',
+        mobile,
+      });
+      if (!row) {
+        return res.status(500).json({ ok: false, message: 'Unable to create account.' });
+      }
+
+      const { deviceToken } = await issueSession(req, res, Number(row.id));
+      return res.json({
+        ok: true,
+        message: 'Account created successfully.',
+        user: mapUser(row),
+        deviceToken,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to create account.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.post('/api/auth/request-otp', async (req, res) => {
+    const mobile = normalizeMobile(req.body?.mobile ?? req.body?.phone);
+    if (!mobile) {
+      return res.status(400).json({ ok: false, message: 'Enter a valid 10-digit mobile number.' });
+    }
+
+    try {
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+
+      await pool.request().input('mobile', sql.NVarChar, mobile).query(`
+        UPDATE dbo.app_login_otp SET used = 1 WHERE mobile = @mobile AND used = 0
+      `);
+
+      const otpCode = generateOtp();
+      await pool
+        .request()
+        .input('mobile', sql.NVarChar, mobile)
+        .input('otp', sql.NVarChar, otpCode).query(`
+          INSERT INTO dbo.app_login_otp (mobile, otp_code, expires_at, used, created_at)
+          VALUES (@mobile, @otp, DATEADD(MINUTE, 10, SYSDATETIME()), 0, SYSDATETIME())
+        `);
+
+      const existing = await findUserByMobile(pool, mobile);
+      const payload: Record<string, unknown> = {
+        ok: true,
+        message: `OTP sent to +91 ${mobile}. Valid for 10 minutes.`,
+        isNewUser: !existing,
+      };
+
+      const returnOtp =
+        String(process.env.AUTH_DEV_RETURN_OTP || '').toLowerCase() === 'true' ||
+        process.env.NODE_ENV !== 'production';
+      if (returnOtp) {
+        payload.otp = otpCode;
+        payload.devHint = 'SMS gateway not configured — OTP returned for development.';
+      }
+
+      console.log(`[auth] OTP for +91 ${mobile}: ${otpCode}`);
+      return res.json(payload);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to send OTP.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.post('/api/auth/verify-otp', async (req, res) => {
+    const mobile = normalizeMobile(req.body?.mobile ?? req.body?.phone);
+    const otp = String(req.body?.otp ?? '')
+      .replace(/\D/g, '')
+      .slice(0, 6);
+    const fullName = String(req.body?.fullName ?? req.body?.name ?? '').trim();
+
+    if (!mobile) {
+      return res.status(400).json({ ok: false, message: 'Enter a valid 10-digit mobile number.' });
+    }
+    if (otp.length !== 6) {
+      return res.status(400).json({ ok: false, message: 'Enter the 6-digit OTP.' });
+    }
+
+    try {
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+
+      const otpRows = await pool
+        .request()
+        .input('mobile', sql.NVarChar, mobile)
+        .input('otp', sql.NVarChar, otp).query(`
+          SELECT TOP 1 id
+          FROM dbo.app_login_otp
+          WHERE mobile = @mobile AND otp_code = @otp AND used = 0 AND expires_at >= SYSDATETIME()
+          ORDER BY id DESC
+        `);
+
+      if (!otpRows.recordset?.length) {
+        return res.status(400).json({ ok: false, message: 'Invalid or expired OTP.' });
+      }
+
+      await pool.request().input('id', sql.Int, Number(otpRows.recordset[0].id)).query(`
+        UPDATE dbo.app_login_otp SET used = 1 WHERE id = @id
+      `);
+
+      let row = await findUserByMobile(pool, mobile);
+      if (!row) {
+        const { firstName, lastName } = splitName(fullName || `User ${mobile.slice(-4)}`);
+        row = await insertUser(pool, {
+          username: mobile,
+          firstName,
+          lastName,
+          authUserId: mobile,
+          role: 'common',
+          plan: 'plus',
+          mobile,
+        });
+      } else if (!normalizeMobile(row.mobile)) {
+        await pool
+          .request()
+          .input('id', sql.Int, Number(row.id))
+          .input('mobile', sql.NVarChar, mobile).query(`
+            UPDATE dbo.Users SET mobile = @mobile WHERE id = @id AND (mobile IS NULL OR LTRIM(RTRIM(mobile)) = '')
+          `);
+        row = await findUserById(pool, Number(row.id));
+      }
+
+      if (!row) {
+        return res.status(500).json({ ok: false, message: 'Unable to create or load user.' });
+      }
+
+      const { deviceToken } = await issueSession(req, res, Number(row.id));
+      return res.json({
+        ok: true,
+        message: 'Signed in successfully.',
+        user: mapUser(row),
+        deviceToken,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to verify OTP.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.post('/api/auth/login', async (req, res, next) => {
+    const mobile = normalizeMobile(req.body?.mobile ?? req.body?.phone);
+    if (req.body?.mobile == null && req.body?.phone == null) {
+      return next();
+    }
+    const password = String(req.body?.password ?? '');
+
+    if (!mobile) {
+      return res.status(400).json({ ok: false, message: 'Enter a valid 10-digit mobile number.' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ ok: false, message: 'Password must be at least 6 characters.' });
+    }
+
+    try {
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      const row = await findUserByMobile(pool, mobile);
+      if (!row || !row.password || !verifyPassword(password, String(row.password))) {
+        return res.status(401).json({
+          ok: false,
+          message: 'Invalid mobile number or password. Use OTP login if you have not set a password.',
+        });
+      }
+      const { deviceToken } = await issueSession(req, res, Number(row.id));
+      return res.json({
+        ok: true,
+        message: 'Signed in successfully.',
+        user: mapUser(row),
+        deviceToken,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to sign in.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.get('/api/auth/google', (req, res, next) => {
+    // Existing CMS Google OAuth owns this path once purpose=app is set.
+    if (String(req.query.purpose ?? '') === 'app') {
+      return next();
+    }
+    const returnTo = sanitizeReturnTo(String(req.query.returnTo ?? '/'));
+    const url = new URL('/api/auth/google', 'http://checkout.local');
+    url.searchParams.set('purpose', 'app');
+    url.searchParams.set('returnTo', returnTo);
+    return res.redirect(`${url.pathname}${url.search}`);
+  });
+
+  app.post('/api/auth/google/exchange', async (req, res) => {
+    const code = String(req.body?.code ?? '').trim();
+    if (!code) {
+      return res.status(400).json({ ok: false, message: 'Missing Google exchange code.' });
+    }
+    try {
+      const backendRes = await fetch(`${backendApiOrigin()}/api/auth/google/app-exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      const data = (await backendRes.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        user?: AuthUser & { username?: string };
+      };
+      if (!backendRes.ok || !data?.user?.id) {
+        return res.status(backendRes.status || 400).json({
+          ok: false,
+          message: data?.message || 'Google sign-in failed.',
+        });
+      }
+
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      let row = await findUserById(pool, Number(data.user.id));
+      if (!row && data.user.email) {
+        row = await findUserByEmail(pool, String(data.user.email).toLowerCase());
+      }
+      if (!row && data.user.username) {
+        row = await findUserByEmail(pool, String(data.user.username).toLowerCase());
+      }
+      if (!row) {
+        return res.status(500).json({
+          ok: false,
+          message: 'Google sign-in completed, but the account could not be loaded. Try again.',
+        });
+      }
+
+      const { deviceToken } = await issueSession(req, res, Number(row.id));
+      return res.json({
+        ok: true,
+        message: 'Signed in with Google.',
+        user: mapUser(row),
+        deviceToken,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Google sign-in failed.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.post('/api/auth/set-password', requireAuth, async (req, res) => {
+    const password = String(req.body?.password ?? '');
+    const currentPassword = String(req.body?.currentPassword ?? '');
+    if (password.length < 6) {
+      return res.status(400).json({ ok: false, message: 'Password must be at least 6 characters.' });
+    }
+    try {
+      const authUser = (req as Request & { authUser?: AuthUser }).authUser!;
+      const pool = await getPool();
+      const row = await findUserById(pool, authUser.id);
+      if (!row) {
+        return res.status(404).json({ ok: false, message: 'Account not found.' });
+      }
+      const existingHash = row.password != null ? String(row.password).trim() : '';
+      // Google / OTP accounts often have no password — allow setting without current.
+      // Accounts that already have a password must confirm the current one.
+      if (existingHash) {
+        if (!currentPassword) {
+          return res.status(400).json({ ok: false, message: 'Current password is required.' });
+        }
+        if (!verifyPassword(currentPassword, existingHash)) {
+          return res.status(400).json({ ok: false, message: 'Current password is incorrect.' });
+        }
+      }
+      await pool
+        .request()
+        .input('id', sql.Int, authUser.id)
+        .input('hash', sql.NVarChar, hashPassword(password)).query(`
+          UPDATE dbo.Users SET password = @hash WHERE id = @id
+        `);
+      const refreshed = await findUserById(pool, authUser.id);
+      return res.json({
+        ok: true,
+        message: existingHash
+          ? 'Password updated.'
+          : 'Password saved. You can also sign in with email/mobile + password.',
+        user: refreshed ? mapUser(refreshed) : { ...authUser, hasPassword: true },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to set password.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.post('/api/auth/change-password', (req, res, next) => {
+    const cookies = parseCookies(req.headers.cookie);
+    if (!cookies[SESSION_COOKIE]) return next('route');
+    return requireAuth(req, res, next);
+  }, async (req, res) => {
+    const password = String(req.body?.password ?? req.body?.newPassword ?? '');
+    const currentPassword = String(req.body?.currentPassword ?? '');
+    if (password.length < 6) {
+      return res.status(400).json({ ok: false, message: 'Password must be at least 6 characters.' });
+    }
+    try {
+      const authUser = (req as Request & { authUser?: AuthUser }).authUser!;
+      const pool = await getPool();
+      const row = await findUserById(pool, authUser.id);
+      if (!row) {
+        return res.status(404).json({ ok: false, message: 'Account not found.' });
+      }
+      const existingHash = row.password != null ? String(row.password).trim() : '';
+      if (existingHash) {
+        if (!currentPassword) {
+          return res.status(400).json({ ok: false, message: 'Current password is required.' });
+        }
+        if (!verifyPassword(currentPassword, existingHash)) {
+          return res.status(400).json({ ok: false, message: 'Current password is incorrect.' });
+        }
+      }
+      await pool
+        .request()
+        .input('id', sql.Int, authUser.id)
+        .input('hash', sql.NVarChar, hashPassword(password)).query(`
+          UPDATE dbo.Users SET password = @hash WHERE id = @id
+        `);
+      const refreshed = await findUserById(pool, authUser.id);
+      return res.json({
+        ok: true,
+        message: existingHash ? 'Password updated.' : 'Password saved.',
+        user: refreshed ? mapUser(refreshed) : { ...authUser, hasPassword: true },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to change password.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.post('/api/auth/set-mobile', requireAuth, async (req, res) => {
+    const mobile = normalizeMobile(req.body?.mobile ?? req.body?.phone);
+    if (!mobile) {
+      return res.status(400).json({ ok: false, message: 'Enter a valid 10-digit mobile number.' });
+    }
+    try {
+      const authUser = (req as Request & { authUser?: AuthUser }).authUser!;
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+
+      const taken = await findUserByMobile(pool, mobile);
+      if (taken && Number(taken.id) !== authUser.id) {
+        return res.status(409).json({
+          ok: false,
+          message: 'This mobile number is already linked to another account.',
+        });
+      }
+
+      await pool
+        .request()
+        .input('id', sql.Int, authUser.id)
+        .input('mobile', sql.NVarChar, mobile).query(`
+          UPDATE dbo.Users SET mobile = @mobile WHERE id = @id
+        `);
+
+      const refreshed = await findUserById(pool, authUser.id);
+      if (!refreshed) {
+        return res.status(404).json({ ok: false, message: 'Account not found.' });
+      }
+      return res.json({
+        ok: true,
+        message: 'Mobile number saved. You can sign in with this mobile number.',
+        user: mapUser(refreshed),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to save mobile number.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.get('/api/auth/me', async (req, res) => {
+    try {
+      const user = await getSessionUser(req);
+      if (!user) return res.status(401).json({ ok: false, message: 'Not signed in.' });
+      return res.json({ ok: true, user });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load session.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  /** Mint / refresh a device resume token while already signed in (for PIN / Face ID). */
+  app.post('/api/auth/device-token', requireAuth, async (req, res) => {
+    try {
+      const user = (req as Request & { authUser?: AuthUser }).authUser!;
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      await pruneExpiredDeviceTokens(pool);
+
+      const existing = String(req.body?.deviceToken || '').trim();
+      if (existing) {
+        const record = await findValidDeviceToken(pool, existing);
+        if (record && record.userId === user.id) {
+          await touchDeviceToken(pool, existing);
+          return res.json({ ok: true, deviceToken: existing });
+        }
+      }
+
+      const deviceToken = await issueDeviceToken(pool, user.id);
+      return res.json({ ok: true, deviceToken });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to issue device token.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  /** Save / update PIN hash while signed in (used by Settings → Login methods). */
+  app.put('/api/auth/pin', requireAuth, async (req, res) => {
+    const pinHash = String(req.body?.pinHash || '')
+      .trim()
+      .toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(pinHash)) {
+      return res.status(400).json({ ok: false, message: 'Invalid PIN hash.' });
+    }
+    try {
+      const user = (req as Request & { authUser?: AuthUser }).authUser!;
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      await upsertUserPin(pool, user.id, pinHash);
+      const deviceToken = await issueDeviceToken(pool, user.id);
+      return res.json({ ok: true, message: 'PIN saved.', deviceToken });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to save PIN.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.delete('/api/auth/pin', requireAuth, async (req, res) => {
+    try {
+      const user = (req as Request & { authUser?: AuthUser }).authUser!;
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      await clearUserPin(pool, user.id);
+      return res.json({ ok: true, message: 'PIN removed.' });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to remove PIN.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  /** Unlock with PIN — works cross-browser via server-stored hash (mobile+pin or userId+pin/hash). */
+  app.post('/api/auth/pin-unlock', async (req, res) => {
+    let userId = Number(req.body?.userId);
+    const mobile = normalizeMobile(req.body?.mobile ?? req.body?.phone);
+    const pinDigits = String(req.body?.pin || '').replace(/\D/g, '');
+    let pinHash = String(req.body?.pinHash || '')
+      .trim()
+      .toLowerCase();
+
+    try {
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+
+      if ((!Number.isFinite(userId) || userId <= 0) && mobile) {
+        const byMobile = await findUserByMobile(pool, mobile);
+        if (!byMobile) {
+          return res.status(401).json({ ok: false, message: 'Incorrect mobile or PIN.' });
+        }
+        userId = Number(byMobile.id);
+      }
+
+      if (!Number.isFinite(userId) || userId <= 0) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Enter your mobile number and PIN.',
+        });
+      }
+
+      if (!/^[a-f0-9]{64}$/.test(pinHash)) {
+        if (!/^\d{6}$/.test(pinDigits)) {
+          return res.status(400).json({ ok: false, message: 'Enter your 6-digit PIN.' });
+        }
+        // Same scheme as client hashPin(userId, pin)
+        pinHash = crypto.createHash('sha256').update(`${userId}:${pinDigits}`, 'utf8').digest('hex');
+      }
+
+      const hasPin = await pool.request().input('userId', sql.Int, userId).query(`
+        SELECT TOP 1 1 AS ok FROM dbo.app_user_pin WHERE user_id = @userId
+      `);
+      if (!hasPin.recordset?.length) {
+        return res.status(401).json({
+          ok: false,
+          message:
+            'PIN is not set up for this account. Sign in with OTP or password, then enable PIN in Settings → Security → Login methods.',
+        });
+      }
+
+      const ok = await verifyUserPin(pool, userId, pinHash);
+      if (!ok) {
+        return res.status(401).json({ ok: false, message: 'Incorrect PIN.' });
+      }
+
+      const row = await findUserById(pool, userId);
+      if (!row) {
+        return res.status(401).json({ ok: false, message: 'Account not found.' });
+      }
+
+      const deviceToken = await issueDeviceToken(pool, userId);
+      issueSessionCookie(req, res, userId);
+      return res.json({
+        ok: true,
+        message: 'Unlocked with PIN.',
+        user: mapUser(row),
+        deviceToken,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to unlock with PIN.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  /** Exchange device resume token for a cookie session (Face ID / Touch ID unlock). */
+  app.post('/api/auth/device-unlock', async (req, res) => {
+    const deviceToken = String(req.body?.deviceToken || '').trim();
+    if (!deviceToken) {
+      return res.status(400).json({ ok: false, message: 'Device unlock token required.' });
+    }
+
+    try {
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      await pruneExpiredDeviceTokens(pool);
+
+      const record = await findValidDeviceToken(pool, deviceToken);
+      if (!record) {
+        return res.status(401).json({
+          ok: false,
+          message: 'Device unlock expired. Sign in once with OTP or password, then try again.',
+        });
+      }
+
+      const row = await findUserById(pool, record.userId);
+      if (!row) {
+        await pool.request().input('token', sql.NVarChar(128), deviceToken).query(`
+          DELETE FROM dbo.app_device_tokens WHERE token = @token
+        `);
+        return res.status(401).json({ ok: false, message: 'Account not found for this device unlock.' });
+      }
+
+      await touchDeviceToken(pool, deviceToken);
+      issueSessionCookie(req, res, record.userId);
+      return res.json({
+        ok: true,
+        message: 'Unlocked.',
+        user: mapUser(row),
+        deviceToken,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to unlock device session.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.get('/api/auth/sessions', requireAuth, (req, res) => {
+    const cookies = parseCookies(req.headers.cookie);
+    const token = cookies[SESSION_COOKIE];
+    const user = (req as Request & { authUser?: AuthUser }).authUser!;
+    return res.json({ ok: true, sessions: listSessionsForUser(user.id, token) });
+  });
+
+  app.delete('/api/auth/sessions/:id', requireAuth, (req, res) => {
+    const sessionId = String(req.params.id || '').trim();
+    if (!sessionId) return res.status(400).json({ ok: false, message: 'Session id required.' });
+
+    const cookies = parseCookies(req.headers.cookie);
+    const currentToken = cookies[SESSION_COOKIE];
+    const user = (req as Request & { authUser?: AuthUser }).authUser!;
+
+    let removed = false;
+    let revokedCurrent = false;
+    for (const [token, record] of sessions) {
+      if (record.id !== sessionId || record.userId !== user.id) continue;
+      sessions.delete(token);
+      removed = true;
+      if (token === currentToken) {
+        revokedCurrent = true;
+        res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+      }
+      break;
+    }
+
+    if (!removed) return res.status(404).json({ ok: false, message: 'Session not found.' });
+    return res.json({
+      ok: true,
+      message: revokedCurrent ? 'Current session ended.' : 'Session revoked.',
+      revokedCurrent,
+      sessions: listSessionsForUser(user.id, revokedCurrent ? undefined : currentToken),
+    });
+  });
+
+  app.post('/api/auth/sessions/revoke-others', requireAuth, (req, res) => {
+    const cookies = parseCookies(req.headers.cookie);
+    const currentToken = cookies[SESSION_COOKIE];
+    const user = (req as Request & { authUser?: AuthUser }).authUser!;
+    let revoked = 0;
+    for (const [token, record] of sessions) {
+      if (record.userId !== user.id) continue;
+      if (token === currentToken) continue;
+      sessions.delete(token);
+      revoked += 1;
+    }
+    return res.json({
+      ok: true,
+      message: revoked ? `Signed out ${revoked} other session${revoked === 1 ? '' : 's'}.` : 'No other sessions.',
+      revoked,
+      sessions: listSessionsForUser(user.id, currentToken),
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    clearSession(req, res);
+    return res.json({ ok: true, message: 'Signed out.' });
+  });
+
+  app.get('/api/admin/users', requireAdmin, async (_req, res) => {
+    try {
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      const result = await pool.request().query(`
+        SELECT ${USER_SELECT}
+        FROM dbo.Users
+        ORDER BY id DESC
+      `);
+      const users = (result.recordset || []).map((row) => mapUser(row));
+      return res.json({ ok: true, users });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to list users.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+}

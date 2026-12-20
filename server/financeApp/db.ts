@@ -1,0 +1,163 @@
+import sql from 'mssql';
+
+export { sql };
+
+function envFlag(name: string, fallback = false): boolean {
+  const raw = String(process.env[name] ?? '').trim().toLowerCase();
+  if (!raw) return fallback;
+  return raw === '1' || raw === 'true' || raw === 'yes';
+}
+
+function envValue(name: string, fallback = ''): string {
+  let value = String(process.env[name] ?? fallback).trim();
+  if (
+    (value.startsWith('"') && value.endsWith('"')) ||
+    (value.startsWith("'") && value.endsWith("'"))
+  ) {
+    value = value.slice(1, -1);
+  }
+  return value;
+}
+
+function buildSqlConfig(database: string): sql.config {
+  const server = envValue('MSSQL_SERVER');
+  const user = envValue('MSSQL_USER');
+  const password = envValue('MSSQL_PASSWORD');
+  if (!server || !user || !password) {
+    throw new Error('MSSQL_SERVER, MSSQL_USER, and MSSQL_PASSWORD must be set.');
+  }
+  return {
+    user,
+    password,
+    server,
+    port: Number(envValue('MSSQL_PORT', '1433') || 1433) || 1433,
+    database,
+    options: {
+      encrypt: envFlag('MSSQL_ENCRYPT', false),
+      trustServerCertificate: envFlag('MSSQL_TRUST_SERVER_CERTIFICATE', true),
+    },
+    connectionTimeout: 20_000,
+    requestTimeout: 20_000,
+    pool: {
+      max: 10,
+      min: 0,
+      idleTimeoutMillis: 30_000,
+    },
+  };
+}
+
+/** Customer auth / users — checkout catalog (`dbo.Users`). */
+export function getSqlConfig(): sql.config {
+  return buildSqlConfig(envValue('MSSQL_DATABASE', 'checkout'));
+}
+
+export function getCheckoutSqlConfig(): sql.config {
+  return getSqlConfig();
+}
+
+let poolPromise: Promise<sql.ConnectionPool> | null = null;
+
+export async function getPool(): Promise<sql.ConnectionPool> {
+  if (!poolPromise) {
+    const pool = new sql.ConnectionPool(getSqlConfig());
+    poolPromise = pool.connect().catch((error) => {
+      poolPromise = null;
+      throw error;
+    });
+  }
+  return poolPromise;
+}
+
+export async function getCheckoutPool(): Promise<sql.ConnectionPool> {
+  return getPool();
+}
+
+/** Ensure OTP helper table + Users.mobile column. Customer profiles live in dbo.Users. */
+export async function ensureAuthTables(pool: sql.ConnectionPool): Promise<void> {
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.app_login_otp', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.app_login_otp (
+        id INT IDENTITY(1,1) PRIMARY KEY,
+        mobile NVARCHAR(20) NOT NULL,
+        otp_code NVARCHAR(10) NOT NULL,
+        expires_at DATETIME2 NOT NULL,
+        used BIT NOT NULL CONSTRAINT DF_app_login_otp_used DEFAULT 0,
+        created_at DATETIME2 NOT NULL CONSTRAINT DF_app_login_otp_created DEFAULT SYSDATETIME()
+      );
+      CREATE INDEX idx_app_login_otp_mobile ON dbo.app_login_otp(mobile);
+    END
+  `);
+
+  // Dedicated mobile column on Users (Gmail accounts keep email in username)
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL
+       AND COL_LENGTH(N'dbo.Users', N'mobile') IS NULL
+    BEGIN
+      ALTER TABLE dbo.Users ADD mobile NVARCHAR(20) NULL;
+    END
+  `);
+
+  // Backfill mobile from username when username is a 10-digit Indian mobile
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL
+       AND COL_LENGTH(N'dbo.Users', N'mobile') IS NOT NULL
+    BEGIN
+      UPDATE dbo.Users
+      SET mobile = RIGHT(REPLACE(REPLACE(LTRIM(RTRIM(username)), N'+91', N''), N' ', N''), 10)
+      WHERE (mobile IS NULL OR LTRIM(RTRIM(mobile)) = N'')
+        AND username IS NOT NULL
+        AND username NOT LIKE N'%@%'
+        AND LEN(RIGHT(REPLACE(REPLACE(LTRIM(RTRIM(username)), N'+91', N''), N' ', N''), 10)) = 10
+        AND RIGHT(REPLACE(REPLACE(LTRIM(RTRIM(username)), N'+91', N''), N' ', N''), 10) LIKE N'[6-9]%';
+    END
+  `);
+
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL
+       AND COL_LENGTH(N'dbo.Users', N'mobile') IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM sys.indexes
+         WHERE name = N'UX_Users_mobile' AND object_id = OBJECT_ID(N'dbo.Users')
+       )
+    BEGIN
+      CREATE UNIQUE INDEX UX_Users_mobile
+        ON dbo.Users(mobile)
+        WHERE mobile IS NOT NULL;
+    END
+  `);
+
+  // Remove legacy app_users once Users is the source of truth
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.app_users', N'U') IS NOT NULL
+      DROP TABLE dbo.app_users;
+  `);
+
+  // Long-lived device unlock tokens for PIN / Face ID (survive server restarts)
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.app_device_tokens', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.app_device_tokens (
+        token NVARCHAR(128) NOT NULL CONSTRAINT PK_app_device_tokens PRIMARY KEY,
+        user_id INT NOT NULL,
+        expires_at DATETIME2 NOT NULL,
+        created_at DATETIME2 NOT NULL CONSTRAINT DF_app_device_tokens_created DEFAULT SYSDATETIME(),
+        last_used_at DATETIME2 NULL
+      );
+      CREATE INDEX IX_app_device_tokens_user ON dbo.app_device_tokens(user_id);
+      CREATE INDEX IX_app_device_tokens_expires ON dbo.app_device_tokens(expires_at);
+    END
+  `);
+
+  // Server-side PIN hash so PIN unlock works without relying on in-memory device tokens
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.app_user_pin', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.app_user_pin (
+        user_id INT NOT NULL CONSTRAINT PK_app_user_pin PRIMARY KEY,
+        pin_hash NVARCHAR(128) NOT NULL,
+        updated_at DATETIME2 NOT NULL CONSTRAINT DF_app_user_pin_updated DEFAULT SYSDATETIME()
+      );
+    END
+  `);
+}
