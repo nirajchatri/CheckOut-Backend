@@ -98,6 +98,27 @@ export async function ensureAuthTables(pool: sql.ConnectionPool): Promise<void> 
     END
   `);
 
+  // Users created from Settings → Users belong to the signed-in owner
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL
+       AND COL_LENGTH(N'dbo.Users', N'createdByUserId') IS NULL
+    BEGIN
+      ALTER TABLE dbo.Users ADD createdByUserId INT NULL;
+    END
+  `);
+
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL
+       AND COL_LENGTH(N'dbo.Users', N'createdByUserId') IS NOT NULL
+       AND NOT EXISTS (
+         SELECT 1 FROM sys.indexes
+         WHERE name = N'IX_Users_createdByUserId' AND object_id = OBJECT_ID(N'dbo.Users')
+       )
+    BEGIN
+      CREATE INDEX IX_Users_createdByUserId ON dbo.Users(createdByUserId);
+    END
+  `);
+
   // Backfill mobile from username when username is a 10-digit Indian mobile
   await pool.request().query(`
     IF OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL

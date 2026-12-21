@@ -1,6 +1,6 @@
 import type { Express, Request } from 'express';
 import { getPool, sql } from './db.js';
-import { requireAuth, type AuthUser } from './auth.js';
+import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 
 export async function ensureAppearanceTables(pool: sql.ConnectionPool): Promise<void> {
   await pool.request().query(`
@@ -44,7 +44,7 @@ type CustomThemeRow = {
 };
 
 function authUser(req: Request): AuthUser {
-  return (req as Request & { authUser: AuthUser }).authUser;
+  return withProfileScope((req as Request & { authUser: AuthUser }).authUser);
 }
 
 function sanitizeTheme(raw: unknown): CustomThemeRow | null {

@@ -1,10 +1,10 @@
 import { randomUUID } from 'crypto';
 import type { Express, Request, Response } from 'express';
 import { getPool, sql } from './db.js';
-import { requireAuth, type AuthUser } from './auth.js';
+import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 
 function authUser(req: Request): AuthUser {
-  return (req as Request & { authUser: AuthUser }).authUser;
+  return withProfileScope((req as Request & { authUser: AuthUser }).authUser);
 }
 
 function noStore(res: Response) {

@@ -1,6 +1,6 @@
 import type { Express, NextFunction, Request, Response } from 'express';
 import { getPool, sql } from './db.js';
-import { requireAuth, type AuthUser } from './auth.js';
+import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 
 export const NOTIFICATION_TYPES = [
   'watchlist_alerts',
@@ -232,7 +232,7 @@ async function upsertPreference(
 }
 
 function authUser(req: Request): AuthUser {
-  return (req as Request & { authUser: AuthUser }).authUser;
+  return withProfileScope((req as Request & { authUser: AuthUser }).authUser);
 }
 
 export function registerNotificationRoutes(app: Express) {

@@ -1,6 +1,6 @@
 import type { Express, Request } from 'express';
 import { getPool, sql } from './db.js';
-import { requireAuth, type AuthUser } from './auth.js';
+import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 import { createDecipheriv, createHash } from 'crypto';
 
 import type { AiFeatureId } from './aiSettings.js';
@@ -8,7 +8,7 @@ import type { AiFeatureId } from './aiSettings.js';
 type AiProvider = 'openai' | 'anthropic' | 'google' | 'openrouter' | 'local';
 
 function authUser(req: Request): AuthUser {
-  return (req as Request & { authUser: AuthUser }).authUser;
+  return withProfileScope((req as Request & { authUser: AuthUser }).authUser);
 }
 
 type AiModelRow = {

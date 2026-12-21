@@ -274,7 +274,32 @@ export type AuthUser = {
   avatarUrl?: string | null;
   /** False for Google / OTP accounts until a password is set */
   hasPassword?: boolean;
+  /** Set when this login was created by another user. */
+  createdByUserId?: number | null;
+  /** Financial data owner: the creating user, or this login. */
+  profileUserId?: number;
 };
+
+/** Owner id used for accounts, transactions, and other money data. */
+export function profileUserIdOf(user: AuthUser): number {
+  const profile = Number(user.profileUserId);
+  if (Number.isFinite(profile) && profile > 0) return profile;
+  const createdBy = Number(user.createdByUserId);
+  if (Number.isFinite(createdBy) && createdBy > 0) return createdBy;
+  return user.id;
+}
+
+/** Same login identity, with id remapped to the shared profile owner. */
+export function withProfileScope(user: AuthUser): AuthUser {
+  const profileId = profileUserIdOf(user);
+  if (profileId === user.id) return user;
+  return { ...user, id: profileId, profileUserId: profileId };
+}
+
+export function isProfileOwner(user: AuthUser): boolean {
+  const createdBy = Number(user.createdByUserId);
+  return !(Number.isFinite(createdBy) && createdBy > 0);
+}
 
 function envValue(name: string, fallback = ''): string {
   let value = String(process.env[name] ?? fallback).trim();
@@ -423,8 +448,11 @@ function mapUser(row: Record<string, unknown>): AuthUser {
     (username.includes('@') ? normalizeEmail(username) : null) ||
     null;
   const password = row.password != null ? String(row.password).trim() : '';
+  const id = Number(row.id) || 0;
+  const createdBy = Number(row.createdByUserId);
+  const createdByUserId = Number.isFinite(createdBy) && createdBy > 0 ? createdBy : null;
   return {
-    id: Number(row.id) || 0,
+    id,
     mobile,
     fullName: joinName(row) || username || 'User',
     email,
@@ -435,12 +463,14 @@ function mapUser(row: Record<string, unknown>): AuthUser {
     username,
     avatarUrl: row.avatar != null ? String(row.avatar) : null,
     hasPassword: password.length > 0,
+    createdByUserId,
+    profileUserId: createdByUserId || id,
   };
 }
 
 const USER_SELECT = `
   id, username, firstName, lastName, middleName, password, avatar, totalBalance,
-  authUserId, role, createdAt, [plan], trialEndsAt, mobile
+  authUserId, role, createdAt, [plan], trialEndsAt, mobile, createdByUserId
 `;
 
 async function nextUserId(pool: sql.ConnectionPool): Promise<number> {
@@ -501,10 +531,15 @@ async function insertUser(
     role?: string;
     plan?: string | null;
     mobile?: string | null;
+    createdByUserId?: number | null;
   }
 ) {
   const id = await nextUserId(pool);
   const mobile = normalizeMobile(input.mobile) || normalizeMobile(input.username.includes('@') ? '' : input.username);
+  const createdByUserId =
+    Number.isFinite(Number(input.createdByUserId)) && Number(input.createdByUserId) > 0
+      ? Number(input.createdByUserId)
+      : null;
   const insert = await pool
     .request()
     .input('id', sql.Int, id)
@@ -516,25 +551,26 @@ async function insertUser(
     .input('authUserId', sql.NVarChar, input.authUserId || null)
     .input('role', sql.NVarChar, input.role || 'common')
     .input('plan', sql.NVarChar, input.plan || 'plus')
-    .input('mobile', sql.NVarChar, mobile).query(`
+    .input('mobile', sql.NVarChar, mobile)
+    .input('createdByUserId', sql.Int, createdByUserId).query(`
       INSERT INTO dbo.Users (
         id, username, firstName, lastName, middleName, password, avatar, totalBalance,
         authUserId, role, createdAt, defaultCategoryId, [plan], trialEndsAt, firstBudgetPlanAt, appStoreAccountToken,
-        mobile
+        mobile, createdByUserId
       )
       OUTPUT INSERTED.id, INSERTED.username, INSERTED.firstName, INSERTED.lastName, INSERTED.middleName,
              INSERTED.password, INSERTED.avatar, INSERTED.totalBalance, INSERTED.authUserId, INSERTED.role,
-             INSERTED.createdAt, INSERTED.[plan], INSERTED.trialEndsAt, INSERTED.mobile
+             INSERTED.createdAt, INSERTED.[plan], INSERTED.trialEndsAt, INSERTED.mobile, INSERTED.createdByUserId
       VALUES (
         @id, @username, @firstName, @lastName, NULL, @password, @avatar, 0,
         @authUserId, @role, SYSDATETIME(), NULL, @plan, NULL, NULL, NEWID(),
-        @mobile
+        @mobile, @createdByUserId
       )
     `);
   return insert.recordset?.[0] || null;
 }
 
-async function getSessionUser(req: Request): Promise<AuthUser | null> {
+export async function getSessionUser(req: Request): Promise<AuthUser | null> {
   const cookies = parseCookies(req.headers.cookie);
   const token = cookies[SESSION_COOKIE];
   if (!token) return null;
@@ -1313,6 +1349,128 @@ export function registerAuthRoutes(app: Express) {
   app.post('/api/auth/logout', (req, res) => {
     clearSession(req, res);
     return res.json({ ok: true, message: 'Signed out.' });
+  });
+
+  app.get('/api/users', requireAuth, async (req, res) => {
+    try {
+      const user = (req as Request & { authUser?: AuthUser }).authUser!;
+      if (!isProfileOwner(user)) {
+        return res.status(403).json({ ok: false, message: 'Only the profile owner can manage users.' });
+      }
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      const result = await pool.request().input('ownerId', sql.Int, user.id).query(`
+        SELECT ${USER_SELECT}
+        FROM dbo.Users
+        WHERE createdByUserId = @ownerId
+        ORDER BY id DESC
+      `);
+      const users = (result.recordset || []).map((row) => mapUser(row));
+      return res.json({ ok: true, users });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to list users.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.post('/api/users', requireAuth, async (req, res) => {
+    const mobile = normalizeMobile(req.body?.mobile ?? req.body?.phone);
+    const password = String(req.body?.password ?? '');
+    const fullName = String(req.body?.fullName ?? req.body?.name ?? '').trim();
+    const email = normalizeEmail(req.body?.email);
+
+    if (!fullName) {
+      return res.status(400).json({ ok: false, message: 'Enter the full name.' });
+    }
+    if (!mobile) {
+      return res.status(400).json({ ok: false, message: 'Enter a valid 10-digit mobile number.' });
+    }
+    if (password.length < 6) {
+      return res.status(400).json({ ok: false, message: 'Password must be at least 6 characters.' });
+    }
+
+    try {
+      const owner = (req as Request & { authUser?: AuthUser }).authUser!;
+      if (!isProfileOwner(owner)) {
+        return res.status(403).json({ ok: false, message: 'Only the profile owner can create users.' });
+      }
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+
+      if (await findUserByMobile(pool, mobile)) {
+        return res.status(409).json({
+          ok: false,
+          message: 'An account with this mobile number already exists.',
+        });
+      }
+      if (email && (await findUserByEmail(pool, email))) {
+        return res.status(409).json({
+          ok: false,
+          message: 'An account with this email already exists.',
+        });
+      }
+
+      const { firstName, lastName } = splitName(fullName);
+      const row = await insertUser(pool, {
+        username: email || mobile,
+        firstName,
+        lastName,
+        password: hashPassword(password),
+        authUserId: mobile,
+        role: 'common',
+        plan: 'plus',
+        mobile,
+        createdByUserId: profileUserIdOf(owner),
+      });
+
+      if (!row) {
+        return res.status(500).json({ ok: false, message: 'Unable to create user.' });
+      }
+
+      return res.status(201).json({
+        ok: true,
+        message: 'User created.',
+        user: mapUser(row),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to create user.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.delete('/api/users/:id', requireAuth, async (req, res) => {
+    const targetId = Number(req.params.id);
+    if (!Number.isFinite(targetId) || targetId <= 0) {
+      return res.status(400).json({ ok: false, message: 'Invalid user.' });
+    }
+
+    try {
+      const owner = (req as Request & { authUser?: AuthUser }).authUser!;
+      if (!isProfileOwner(owner)) {
+        return res.status(403).json({ ok: false, message: 'Only the profile owner can remove users.' });
+      }
+      if (targetId === owner.id) {
+        return res.status(400).json({ ok: false, message: 'You cannot delete your own account here.' });
+      }
+
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      const row = await findUserById(pool, targetId);
+      if (!row || Number(row.createdByUserId) !== owner.id) {
+        return res.status(404).json({ ok: false, message: 'User not found.' });
+      }
+
+      await pool.request().input('id', sql.Int, targetId).query(`
+        DELETE FROM dbo.app_user_pin WHERE user_id = @id;
+        DELETE FROM dbo.app_device_tokens WHERE user_id = @id;
+        DELETE FROM dbo.Users WHERE id = @id AND createdByUserId IS NOT NULL;
+      `);
+
+      return res.json({ ok: true, message: 'User removed.' });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to remove user.';
+      return res.status(500).json({ ok: false, message });
+    }
   });
 
   app.get('/api/admin/users', requireAdmin, async (_req, res) => {

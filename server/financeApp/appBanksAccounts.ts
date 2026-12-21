@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from 'express';
 import { getPool, sql } from './db.js';
+import { getSessionUser, profileUserIdOf } from './auth.js';
 
 type Row = Record<string, unknown>;
 
@@ -137,6 +138,13 @@ function parseExternalData(raw: unknown): { bankDetails: BankDetails | null } {
   } catch {
     return { bankDetails: null };
   }
+}
+
+async function resolveAccountsUserId(req: Request, requested: unknown): Promise<number> {
+  const sessionUser = await getSessionUser(req);
+  if (sessionUser) return profileUserIdOf(sessionUser);
+  const userId = Number(requested);
+  return Number.isFinite(userId) && userId > 0 ? userId : 0;
 }
 
 function mapAccount(row: Row) {
@@ -409,7 +417,7 @@ export function registerBanksAccountsRoutes(app: Express) {
   });
 
   app.get('/api/accounts', async (req: Request, res: Response) => {
-    const userId = Number(req.query?.userId);
+    const userId = await resolveAccountsUserId(req, req.query?.userId);
     if (!Number.isFinite(userId) || userId <= 0) {
       return res.status(400).json({ ok: false, message: 'userId is required.' });
     }
@@ -431,7 +439,7 @@ export function registerBanksAccountsRoutes(app: Express) {
 
   app.post('/api/accounts', async (req: Request, res: Response) => {
     const body = (req.body || {}) as Record<string, unknown>;
-    const userId = Number(body.userId);
+    const userId = await resolveAccountsUserId(req, body.userId);
     const accountName = String(body.accountName ?? '').trim();
     const accountType = String(body.accountType ?? '').trim();
     const accountCategory = String(body.accountCategory ?? '').trim();
@@ -490,7 +498,7 @@ export function registerBanksAccountsRoutes(app: Express) {
   app.patch('/api/accounts/:accountId', async (req: Request, res: Response) => {
     const accountId = String(req.params?.accountId || '').trim();
     const body = (req.body || {}) as Record<string, unknown>;
-    const userId = Number(body.userId);
+    const userId = await resolveAccountsUserId(req, body.userId);
     if (!accountId) return res.status(400).json({ ok: false, message: 'Invalid account id.' });
     if (!Number.isFinite(userId) || userId <= 0) {
       return res.status(400).json({ ok: false, message: 'userId is required.' });
@@ -607,7 +615,10 @@ export function registerBanksAccountsRoutes(app: Express) {
 
   app.delete('/api/accounts/:accountId', async (req: Request, res: Response) => {
     const accountId = String(req.params?.accountId || '').trim();
-    const userId = Number(req.query?.userId || (req.body as Record<string, unknown> | undefined)?.userId);
+    const userId = await resolveAccountsUserId(
+      req,
+      req.query?.userId || (req.body as Record<string, unknown> | undefined)?.userId
+    );
     if (!accountId) {
       return res.status(400).json({ ok: false, message: 'Invalid account id.' });
     }

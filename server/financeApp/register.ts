@@ -26,7 +26,7 @@ import { registerCibilReportRoutes } from './cibilReports.js';
 import { registerInvestmentRoutes } from './investments.js';
 import { registerPaymentRoutes } from './payments.js';
 import { registerHelpRoutes } from './helpContent.js';
-import { requireAuth, type AuthUser } from './auth.js';
+import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 import { ensureAuthTables, getPool } from './db.js';
 
 const MODEL_NAME = 'gemini-4-hydrogen';
@@ -119,7 +119,7 @@ export function registerFinanceAppRoutes(app: Express) {
 
   app.post('/api/agent/chat', requireAuth, async (req: Request, res: Response) => {
     try {
-      const user = (req as Request & { authUser: AuthUser }).authUser;
+      const user = withProfileScope((req as Request & { authUser: AuthUser }).authUser);
       const { message, language, icp, history, financialSnapshot, webSearch } = req.body as {
         message?: string;
         language?: string;

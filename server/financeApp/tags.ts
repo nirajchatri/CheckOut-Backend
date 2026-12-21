@@ -1,6 +1,6 @@
 import type { Express, Request } from 'express';
 import { getPool, sql } from './db.js';
-import { requireAuth, type AuthUser } from './auth.js';
+import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 
 type TagRow = {
   id: string;
@@ -13,7 +13,7 @@ type TagRow = {
 };
 
 function authUser(req: Request): AuthUser {
-  return (req as Request & { authUser: AuthUser }).authUser;
+  return withProfileScope((req as Request & { authUser: AuthUser }).authUser);
 }
 
 /** Rename TxTags → Tags when needed, then ensure schema. */
