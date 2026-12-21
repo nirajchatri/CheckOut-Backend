@@ -70,11 +70,57 @@ async function touchDeviceToken(pool: sql.ConnectionPool, token: string): Promis
     `);
 }
 
+function pinSecretKey(): Buffer {
+  const raw =
+    process.env.PIN_ENCRYPTION_KEY ||
+    process.env.AUTH_SECRET ||
+    process.env.SESSION_SECRET ||
+    'checkout-dev-pin-encryption-key';
+  return crypto.createHash('sha256').update(raw).digest();
+}
+
+/** AES-256-GCM encrypt PIN bound to the user id. Stored in dbo.app_user_pin.pin_hash. */
+function encryptUserPin(userId: number, pinDigits: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', pinSecretKey(), iv);
+  const enc = Buffer.concat([
+    cipher.update(`${userId}:${pinDigits}`, 'utf8'),
+    cipher.final(),
+  ]);
+  const tag = cipher.getAuthTag();
+  return `enc:v1:${iv.toString('base64')}:${tag.toString('base64')}:${enc.toString('base64')}`;
+}
+
+function decryptUserPin(userId: number, packed: string): string | null {
+  const parts = packed.split(':');
+  if (parts.length !== 5 || parts[0] !== 'enc' || parts[1] !== 'v1') return null;
+  try {
+    const iv = Buffer.from(parts[2], 'base64');
+    const tag = Buffer.from(parts[3], 'base64');
+    const data = Buffer.from(parts[4], 'base64');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', pinSecretKey(), iv);
+    decipher.setAuthTag(tag);
+    const plain = Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+    const prefix = `${userId}:`;
+    if (!plain.startsWith(prefix)) return null;
+    return plain.slice(prefix.length);
+  } catch {
+    return null;
+  }
+}
+
+function timingSafeEqualText(a: string, b: string): boolean {
+  const left = Buffer.from(a);
+  const right = Buffer.from(b);
+  if (left.length !== right.length) return false;
+  return crypto.timingSafeEqual(left, right);
+}
+
 async function upsertUserPin(pool: sql.ConnectionPool, userId: number, pinHash: string): Promise<void> {
   await pool
     .request()
     .input('userId', sql.Int, userId)
-    .input('pinHash', sql.NVarChar(128), pinHash).query(`
+    .input('pinHash', sql.NVarChar(512), pinHash).query(`
       MERGE dbo.app_user_pin AS target
       USING (SELECT @userId AS user_id) AS source
         ON target.user_id = source.user_id
@@ -91,20 +137,76 @@ async function clearUserPin(pool: sql.ConnectionPool, userId: number): Promise<v
   `);
 }
 
-async function verifyUserPin(
+async function getStoredUserPin(pool: sql.ConnectionPool, userId: number): Promise<string | null> {
+  const result = await pool.request().input('userId', sql.Int, userId).query(`
+      SELECT TOP 1 pin_hash AS pinHash
+      FROM dbo.app_user_pin
+      WHERE user_id = @userId
+    `);
+  const raw = result.recordset?.[0]?.pinHash;
+  return raw != null ? String(raw) : null;
+}
+
+async function verifyUserPinDigits(
   pool: sql.ConnectionPool,
   userId: number,
-  pinHash: string
+  pinDigits: string
 ): Promise<boolean> {
-  const result = await pool
-    .request()
-    .input('userId', sql.Int, userId)
-    .input('pinHash', sql.NVarChar(128), pinHash).query(`
-      SELECT TOP 1 1 AS ok
-      FROM dbo.app_user_pin
-      WHERE user_id = @userId AND pin_hash = @pinHash
-    `);
+  const stored = await getStoredUserPin(pool, userId);
+  if (!stored) return false;
+
+  if (stored.startsWith('enc:v1:')) {
+    const plain = decryptUserPin(userId, stored);
+    return !!plain && timingSafeEqualText(plain, pinDigits);
+  }
+
+  // Legacy SHA-256 hashes — verify, then upgrade to encrypted storage.
+  const legacy = crypto.createHash('sha256').update(`${userId}:${pinDigits}`, 'utf8').digest('hex');
+  if (timingSafeEqualText(stored.toLowerCase(), legacy)) {
+    await upsertUserPin(pool, userId, encryptUserPin(userId, pinDigits));
+    return true;
+  }
+  return false;
+}
+
+async function userHasPin(pool: sql.ConnectionPool, userId: number): Promise<boolean> {
+  const result = await pool.request().input('userId', sql.Int, userId).query(`
+    SELECT TOP 1 1 AS ok FROM dbo.app_user_pin WHERE user_id = @userId
+  `);
   return !!result.recordset?.length;
+}
+
+const PIN_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const PIN_FAIL_MAX = 8;
+const pinFailBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function pinAttemptKey(req: Request, userId: number, mobile: string): string {
+  return `${clientIp(req)}:${userId > 0 ? userId : mobile || 'unknown'}`;
+}
+
+function pinAttemptsBlocked(key: string): boolean {
+  const now = Date.now();
+  const rec = pinFailBuckets.get(key);
+  if (!rec) return false;
+  if (rec.resetAt < now) {
+    pinFailBuckets.delete(key);
+    return false;
+  }
+  return rec.count >= PIN_FAIL_MAX;
+}
+
+function recordPinFailure(key: string) {
+  const now = Date.now();
+  const rec = pinFailBuckets.get(key);
+  if (!rec || rec.resetAt < now) {
+    pinFailBuckets.set(key, { count: 1, resetAt: now + PIN_FAIL_WINDOW_MS });
+    return;
+  }
+  rec.count += 1;
+}
+
+function clearPinFailures(key: string) {
+  pinFailBuckets.delete(key);
 }
 async function pruneExpiredDeviceTokens(pool: sql.ConnectionPool): Promise<void> {
   await pool.request().query(`
@@ -479,7 +581,7 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
 function backendApiOrigin(): string {
   const configured = envValue('BACKEND_API_ORIGIN');
   if (configured) return configured.replace(/\/$/, '');
-  const port = envValue('API_PORT', '8787') || '8787';
+  const port = envValue('API_PORT', '9696') || '9696';
   return `http://127.0.0.1:${port}`;
 }
 
@@ -922,9 +1024,31 @@ export function registerAuthRoutes(app: Express) {
     try {
       const user = await getSessionUser(req);
       if (!user) return res.status(401).json({ ok: false, message: 'Not signed in.' });
-      return res.json({ ok: true, user });
+      let pinEnabled = false;
+      try {
+        const pool = await getPool();
+        await ensureAuthTables(pool);
+        pinEnabled = await userHasPin(pool, user.id);
+      } catch {
+        pinEnabled = false;
+      }
+      return res.json({ ok: true, user, pinEnabled });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to load session.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  /** Whether the signed-in account has a server-stored login PIN. */
+  app.get('/api/auth/pin', requireAuth, async (req, res) => {
+    try {
+      const user = (req as Request & { authUser?: AuthUser }).authUser!;
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      const enabled = await userHasPin(pool, user.id);
+      return res.json({ ok: true, enabled });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load PIN status.';
       return res.status(500).json({ ok: false, message });
     }
   });
@@ -954,19 +1078,48 @@ export function registerAuthRoutes(app: Express) {
     }
   });
 
-  /** Save / update PIN hash while signed in (used by Settings → Login methods). */
+  /** Whether PIN login is enabled for a mobile / user (used to show PIN-only sign-in). */
+  app.post('/api/auth/pin-status', async (req, res) => {
+    let userId = Number(req.body?.userId);
+    const mobile = normalizeMobile(req.body?.mobile ?? req.body?.phone);
+    try {
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      if ((!Number.isFinite(userId) || userId <= 0) && mobile) {
+        const byMobile = await findUserByMobile(pool, mobile);
+        userId = byMobile ? Number(byMobile.id) : 0;
+      }
+      if (!Number.isFinite(userId) || userId <= 0) {
+        return res.json({ ok: true, enabled: false });
+      }
+      const enabled = await userHasPin(pool, userId);
+      return res.json({ ok: true, enabled });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load PIN status.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  /** Save / update encrypted PIN while signed in (used by Settings → Login methods). */
   app.put('/api/auth/pin', requireAuth, async (req, res) => {
+    const pinDigits = String(req.body?.pin || '').replace(/\D/g, '');
     const pinHash = String(req.body?.pinHash || '')
       .trim()
       .toLowerCase();
-    if (!/^[a-f0-9]{64}$/.test(pinHash)) {
-      return res.status(400).json({ ok: false, message: 'Invalid PIN hash.' });
-    }
     try {
       const user = (req as Request & { authUser?: AuthUser }).authUser!;
       const pool = await getPool();
       await ensureAuthTables(pool);
-      await upsertUserPin(pool, user.id, pinHash);
+
+      if (/^\d{6}$/.test(pinDigits)) {
+        await upsertUserPin(pool, user.id, encryptUserPin(user.id, pinDigits));
+      } else if (/^[a-f0-9]{64}$/.test(pinHash)) {
+        // Temporary legacy sync from older clients; upgraded on next PIN login.
+        await upsertUserPin(pool, user.id, pinHash);
+      } else {
+        return res.status(400).json({ ok: false, message: 'Enter a 6-digit PIN.' });
+      }
+
       const deviceToken = await issueDeviceToken(pool, user.id);
       return res.json({ ok: true, message: 'PIN saved.', deviceToken });
     } catch (error) {
@@ -993,9 +1146,6 @@ export function registerAuthRoutes(app: Express) {
     let userId = Number(req.body?.userId);
     const mobile = normalizeMobile(req.body?.mobile ?? req.body?.phone);
     const pinDigits = String(req.body?.pin || '').replace(/\D/g, '');
-    let pinHash = String(req.body?.pinHash || '')
-      .trim()
-      .toLowerCase();
 
     try {
       const pool = await getPool();
@@ -1016,18 +1166,19 @@ export function registerAuthRoutes(app: Express) {
         });
       }
 
-      if (!/^[a-f0-9]{64}$/.test(pinHash)) {
-        if (!/^\d{6}$/.test(pinDigits)) {
-          return res.status(400).json({ ok: false, message: 'Enter your 6-digit PIN.' });
-        }
-        // Same scheme as client hashPin(userId, pin)
-        pinHash = crypto.createHash('sha256').update(`${userId}:${pinDigits}`, 'utf8').digest('hex');
+      const attemptKey = pinAttemptKey(req, userId, mobile);
+      if (pinAttemptsBlocked(attemptKey)) {
+        return res.status(429).json({
+          ok: false,
+          message: 'Too many PIN attempts. Try again in a few minutes, or sign in with OTP.',
+        });
       }
 
-      const hasPin = await pool.request().input('userId', sql.Int, userId).query(`
-        SELECT TOP 1 1 AS ok FROM dbo.app_user_pin WHERE user_id = @userId
-      `);
-      if (!hasPin.recordset?.length) {
+      if (!/^\d{6}$/.test(pinDigits)) {
+        return res.status(400).json({ ok: false, message: 'Enter your 6-digit PIN.' });
+      }
+
+      if (!(await userHasPin(pool, userId))) {
         return res.status(401).json({
           ok: false,
           message:
@@ -1035,10 +1186,12 @@ export function registerAuthRoutes(app: Express) {
         });
       }
 
-      const ok = await verifyUserPin(pool, userId, pinHash);
+      const ok = await verifyUserPinDigits(pool, userId, pinDigits);
       if (!ok) {
+        recordPinFailure(attemptKey);
         return res.status(401).json({ ok: false, message: 'Incorrect PIN.' });
       }
+      clearPinFailures(attemptKey);
 
       const row = await findUserById(pool, userId);
       if (!row) {

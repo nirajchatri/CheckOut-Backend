@@ -9,13 +9,13 @@ const defaultApiEndpointsConfig = () => ({
   local: {
     bindHost: '127.0.0.1',
     host: '127.0.0.1',
-    port: 8787,
+    port: 9696,
     protocol: 'http',
   },
   production: {
     sameOriginApi: true,
     bindHost: '0.0.0.0',
-    port: 8787,
+    port: 9696,
   },
 });
 
@@ -75,7 +75,7 @@ function normalizePort(value, fallback) {
 function originFromParts(protocol, host, port) {
   const scheme = String(protocol || 'http').trim() || 'http';
   const hostname = String(host || '127.0.0.1').trim() || '127.0.0.1';
-  const listenPort = normalizePort(port, 8787);
+  const listenPort = normalizePort(port, 9696);
   const defaultPort = scheme === 'https' ? 443 : 80;
   const portSuffix = listenPort === defaultPort ? '' : `:${listenPort}`;
   return `${scheme}://${hostname}${portSuffix}`;
@@ -88,7 +88,7 @@ export function resolveLocalListenConfig(env = process.env) {
   const isProduction = String(env.NODE_ENV || '').trim().toLowerCase() === 'production';
   const port = normalizePort(
     env.PORT ?? env.API_PORT ?? (isProduction ? production.port : undefined) ?? local.port,
-    8787
+    9696
   );
   const defaultBindHost = isProduction
     ? (production.bindHost ?? production.host ?? local.bindHost ?? '0.0.0.0')

@@ -155,9 +155,14 @@ export async function ensureAuthTables(pool: sql.ConnectionPool): Promise<void> 
     BEGIN
       CREATE TABLE dbo.app_user_pin (
         user_id INT NOT NULL CONSTRAINT PK_app_user_pin PRIMARY KEY,
-        pin_hash NVARCHAR(128) NOT NULL,
+        pin_hash NVARCHAR(512) NOT NULL,
         updated_at DATETIME2 NOT NULL CONSTRAINT DF_app_user_pin_updated DEFAULT SYSDATETIME()
       );
+    END
+    ELSE IF COL_LENGTH(N'dbo.app_user_pin', N'pin_hash') IS NOT NULL
+         AND COL_LENGTH(N'dbo.app_user_pin', N'pin_hash') < 1024
+    BEGIN
+      ALTER TABLE dbo.app_user_pin ALTER COLUMN pin_hash NVARCHAR(512) NOT NULL;
     END
   `);
 }

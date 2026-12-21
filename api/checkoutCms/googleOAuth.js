@@ -21,7 +21,7 @@ function getGoogleClientSecret() {
 function getGoogleRedirectUri() {
   return (
     process.env.GOOGLE_REDIRECT_URI ??
-    `http://127.0.0.1:${process.env.PORT ?? process.env.API_PORT ?? 8787}/api/auth/google/callback`
+    `http://127.0.0.1:${process.env.PORT ?? process.env.API_PORT ?? 9696}/api/auth/google/callback`
   );
 }
 function getGoogleMailUser() {
