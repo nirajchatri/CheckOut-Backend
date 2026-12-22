@@ -4,6 +4,9 @@ import { ensureAuthTables, getPool, sql } from './db.js';
 
 const SESSION_COOKIE = 'checkout_app_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const SESSION_IDLE_MS = 5 * 60 * 1000;
+const APP_BUILD_ID = String(process.env.APP_BUILD_ID || `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
+const APP_STARTED_AT = new Date().toISOString();
 
 type SessionRecord = {
   id: string;
@@ -11,10 +14,15 @@ type SessionRecord = {
   expiresAt: number;
   createdAt: number;
   lastActiveAt: number;
+  lastUserActiveAt: number;
   userAgent: string;
   ip: string;
   label: string;
 };
+
+function sessionIdleExpired(record: SessionRecord, now = Date.now()): boolean {
+  return now - Number(record.lastUserActiveAt || record.lastActiveAt || 0) > SESSION_IDLE_MS;
+}
 
 /** token → session metadata (in-memory; shared across browsers on this server) */
 const sessions = new Map<string, SessionRecord>();
@@ -373,6 +381,7 @@ function issueSessionCookie(req: Request, res: Response, userId: number): string
     expiresAt: now + SESSION_TTL_MS,
     createdAt: now,
     lastActiveAt: now,
+    lastUserActiveAt: now,
     userAgent,
     ip: clientIp(req),
     label: sessionLabelFromUa(userAgent),
@@ -406,7 +415,7 @@ function clearSession(req: Request, res: Response) {
 function pruneExpiredSessions() {
   const now = Date.now();
   for (const [token, record] of sessions) {
-    if (record.expiresAt < now) sessions.delete(token);
+    if (record.expiresAt < now || sessionIdleExpired(record, now)) sessions.delete(token);
   }
 }
 
@@ -575,11 +584,12 @@ export async function getSessionUser(req: Request): Promise<AuthUser | null> {
   const token = cookies[SESSION_COOKIE];
   if (!token) return null;
   const session = sessions.get(token);
-  if (!session || session.expiresAt < Date.now()) {
+  const now = Date.now();
+  if (!session || session.expiresAt < now || sessionIdleExpired(session, now)) {
     if (session) sessions.delete(token);
     return null;
   }
-  session.lastActiveAt = Date.now();
+  session.lastActiveAt = now;
   const pool = await getPool();
   await ensureAuthTables(pool);
   const row = await findUserById(pool, session.userId);
@@ -627,6 +637,15 @@ function sanitizeReturnTo(returnTo: string): string {
 }
 
 export function registerAuthRoutes(app: Express) {
+  app.get('/api/app-version', (_req, res) => {
+    return res.json({
+      ok: true,
+      version: APP_BUILD_ID,
+      startedAt: APP_STARTED_AT,
+      idleMs: SESSION_IDLE_MS,
+    });
+  });
+
   app.get('/api/auth/health', async (_req, res) => {
     try {
       const pool = await getPool();
@@ -1054,6 +1073,17 @@ export function registerAuthRoutes(app: Express) {
       const message = error instanceof Error ? error.message : 'Unable to save mobile number.';
       return res.status(500).json({ ok: false, message });
     }
+  });
+
+  app.post('/api/auth/activity', requireAuth, (req, res) => {
+    const cookies = parseCookies(req.headers.cookie);
+    const token = cookies[SESSION_COOKIE];
+    const session = token ? sessions.get(token) : undefined;
+    if (!session) return res.status(401).json({ ok: false, message: 'Sign in required.' });
+    const now = Date.now();
+    session.lastUserActiveAt = now;
+    session.lastActiveAt = now;
+    return res.json({ ok: true, idleMs: SESSION_IDLE_MS });
   });
 
   app.get('/api/auth/me', async (req, res) => {
