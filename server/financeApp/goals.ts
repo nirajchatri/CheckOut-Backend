@@ -67,7 +67,7 @@ function toGuid(id: string, salt: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
-const STATUSES = new Set(['active', 'paused', 'archived', 'reached']);
+const STATUSES = new Set(['active', 'paused', 'reached']);
 
 function sanitizeShare(raw: unknown) {
   const o = asObj(raw);
@@ -89,7 +89,8 @@ function sanitizeGoal(raw: unknown, userId: number) {
   const id = str(o.id, 64);
   const name = str(o.name, 100);
   if (!id || !name) return null;
-  const status = STATUSES.has(String(o.status)) ? String(o.status) : 'active';
+  const rawStatus = String(o.status) === 'archived' ? 'active' : String(o.status);
+  const status = STATUSES.has(rawStatus) ? rawStatus : 'active';
   return {
     id,
     userId,
@@ -380,7 +381,10 @@ async function loadGoalsForUser(pool: sql.ConnectionPool, userId: number): Promi
       setMonthlyAmount: Boolean(setMonthlyAmount),
       monthlyAmount: extras.monthlyAmount ?? planned,
       keepReachedDays: Math.max(0, Math.round(num(row.reachedHoldDays, 30))),
-      status: STATUSES.has(String(row.status)) ? String(row.status) : 'active',
+      status: (() => {
+        const rawStatus = String(row.status) === 'archived' ? 'active' : String(row.status);
+        return STATUSES.has(rawStatus) ? rawStatus : 'active';
+      })(),
       reachedAt: row.achievedAt ? isoDateTime(row.achievedAt) : null,
       achievedAmount: row.achievedAmount != null ? money(row.achievedAmount) : null,
       createdAt: isoDateTime(row.createdAt),

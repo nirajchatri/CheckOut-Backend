@@ -117,7 +117,7 @@ function sanitizeTracker(raw: unknown, userId: number) {
     shares: Array.isArray(o.shares)
       ? o.shares.map(sanitizeShare).filter(Boolean).slice(0, 50)
       : [],
-    status: o.status === 'archived' ? 'archived' : 'active',
+    status: 'active',
     createdAt: str(o.createdAt, 40) || new Date().toISOString(),
     updatedAt: str(o.updatedAt, 40) || new Date().toISOString(),
   };

@@ -95,7 +95,6 @@ export type TransactionBudgetPrefs = {
   optionalMapPicker: boolean;
   optionalOriginalAmount: boolean;
   defaultAccountId: string | null;
-  showArchivedAccounts: boolean;
   iphoneShowBankConnectedAccounts: boolean;
   iphoneHiddenCategoryIds: string[];
 };
@@ -115,7 +114,6 @@ export const DEFAULT_TX_BUDGET_PREFS: TransactionBudgetPrefs = {
   optionalMapPicker: true,
   optionalOriginalAmount: true,
   defaultAccountId: null,
-  showArchivedAccounts: false,
   iphoneShowBankConnectedAccounts: false,
   iphoneHiddenCategoryIds: [],
 };
@@ -171,10 +169,6 @@ function extractPrefs(all: Record<string, unknown>): TransactionBudgetPrefs {
       DEFAULT_TX_BUDGET_PREFS.optionalOriginalAmount
     ),
     defaultAccountId: all.defaultAccountId ? String(all.defaultAccountId).slice(0, 64) : null,
-    showArchivedAccounts: asBool(
-      all.showArchivedAccounts,
-      DEFAULT_TX_BUDGET_PREFS.showArchivedAccounts
-    ),
     iphoneShowBankConnectedAccounts: asBool(
       iphone.showBankConnectedAccounts ?? all.iphoneShowBankConnectedAccounts,
       DEFAULT_TX_BUDGET_PREFS.iphoneShowBankConnectedAccounts
@@ -207,7 +201,6 @@ function mergePrefs(
       originalAmount: prefs.optionalOriginalAmount,
     },
     defaultAccountId: prefs.defaultAccountId,
-    showArchivedAccounts: prefs.showArchivedAccounts,
     iphoneAddExpense: {
       showBankConnectedAccounts: prefs.iphoneShowBankConnectedAccounts,
       hiddenCategoryIds: prefs.iphoneHiddenCategoryIds,
