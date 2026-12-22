@@ -381,7 +381,6 @@ function issueSessionCookie(req: Request, res: Response, userId: number): string
     expiresAt: now + SESSION_TTL_MS,
     createdAt: now,
     lastActiveAt: now,
-    lastUserActiveAt: now,
     userAgent,
     ip: clientIp(req),
     label: sessionLabelFromUa(userAgent),
@@ -415,7 +414,7 @@ function clearSession(req: Request, res: Response) {
 function pruneExpiredSessions() {
   const now = Date.now();
   for (const [token, record] of sessions) {
-    if (record.expiresAt < now || sessionIdleExpired(record, now)) sessions.delete(token);
+    if (record.expiresAt < now) sessions.delete(token);
   }
 }
 
@@ -584,12 +583,11 @@ export async function getSessionUser(req: Request): Promise<AuthUser | null> {
   const token = cookies[SESSION_COOKIE];
   if (!token) return null;
   const session = sessions.get(token);
-  const now = Date.now();
-  if (!session || session.expiresAt < now || sessionIdleExpired(session, now)) {
+  if (!session || session.expiresAt < Date.now()) {
     if (session) sessions.delete(token);
     return null;
   }
-  session.lastActiveAt = now;
+  session.lastActiveAt = Date.now();
   const pool = await getPool();
   await ensureAuthTables(pool);
   const row = await findUserById(pool, session.userId);
@@ -637,15 +635,6 @@ function sanitizeReturnTo(returnTo: string): string {
 }
 
 export function registerAuthRoutes(app: Express) {
-  app.get('/api/app-version', (_req, res) => {
-    return res.json({
-      ok: true,
-      version: APP_BUILD_ID,
-      startedAt: APP_STARTED_AT,
-      idleMs: SESSION_IDLE_MS,
-    });
-  });
-
   app.get('/api/auth/health', async (_req, res) => {
     try {
       const pool = await getPool();
@@ -1073,17 +1062,6 @@ export function registerAuthRoutes(app: Express) {
       const message = error instanceof Error ? error.message : 'Unable to save mobile number.';
       return res.status(500).json({ ok: false, message });
     }
-  });
-
-  app.post('/api/auth/activity', requireAuth, (req, res) => {
-    const cookies = parseCookies(req.headers.cookie);
-    const token = cookies[SESSION_COOKIE];
-    const session = token ? sessions.get(token) : undefined;
-    if (!session) return res.status(401).json({ ok: false, message: 'Sign in required.' });
-    const now = Date.now();
-    session.lastUserActiveAt = now;
-    session.lastActiveAt = now;
-    return res.json({ ok: true, idleMs: SESSION_IDLE_MS });
   });
 
   app.get('/api/auth/me', async (req, res) => {
