@@ -250,6 +250,50 @@ function normalizeCibilPayload(payload: unknown): {
   };
 }
 
+function buildInvoiceSystemPrompt(customInstructions: string): string {
+  return [
+    'You read invoices and receipts for a personal finance app.',
+    'Extract the payment details from the document.',
+    'Return ONLY valid JSON with this shape:',
+    '{"merchant":"seller or payer name","customer":"buyer name or empty","invoiceNumber":"invoice or receipt number or empty","date":"YYYY-MM-DD","total":1234.56,"currency":"INR","direction":"paid"|"received"}',
+    'Rules:',
+    '- total must be a positive number with no currency symbols',
+    '- currency is a 3-letter ISO code when visible, otherwise INR',
+    '- date is the invoice or payment date',
+    '- merchant is the other party: seller if the user paid, customer if the user got paid',
+    '- direction is "paid" when this is a bill the user paid, "received" when this is income the user received',
+    '- do not invent values that are not on the document',
+    customInstructions.trim()
+      ? `Additional user instructions:\n${customInstructions.trim()}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function normalizeInvoicePayload(payload: unknown): {
+  merchant: string;
+  customer: string;
+  invoiceNumber: string;
+  date: string;
+  total: number;
+  currency: string;
+  direction: 'paid' | 'received';
+} {
+  const root = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+  const total = Math.abs(Number(root.total ?? root.amount));
+  const directionRaw = String(root.direction || '').toLowerCase();
+  return {
+    merchant: String(root.merchant || root.payee || root.vendor || '').trim().slice(0, 200),
+    customer: String(root.customer || '').trim().slice(0, 200),
+    invoiceNumber: String(root.invoiceNumber || root.invoiceNo || root.number || '').trim().slice(0, 80),
+    date: String(root.date || root.invoiceDate || '').trim().slice(0, 32),
+    total: Number.isFinite(total) ? total : 0,
+    currency: String(root.currency || 'INR').trim().toUpperCase().slice(0, 8) || 'INR',
+    direction: directionRaw === 'received' || directionRaw === 'income' ? 'received' : 'paid',
+  };
+}
+
 function extractJsonObject(raw: string): unknown {
   const trimmed = raw.trim();
   try {
@@ -562,6 +606,86 @@ export function registerAiParseRoutes(app: Express) {
           : 500;
       const message =
         error instanceof Error ? error.message : 'Unable to parse statement with AI.';
+      return res.status(status).json({ ok: false, message });
+    }
+  });
+
+  app.post('/api/ai/parse-invoice', requireAuth, async (req, res) => {
+    try {
+      const user = authUser(req);
+      const body = req.body || {};
+      const text = String(body.text || '').trim();
+      const imageBase64 = body.imageBase64 ? String(body.imageBase64).replace(/^data:[^;]+;base64,/, '') : '';
+      const imageMime = String(body.imageMime || body.mimeType || 'image/png').slice(0, 64);
+      const fileName = String(body.fileName || '').slice(0, 256);
+      const directionHint = String(body.direction || '').toLowerCase() === 'received' ? 'received' : 'paid';
+
+      if (!text && !imageBase64) {
+        return res.status(400).json({
+          ok: false,
+          message: 'Provide invoice text or an image to read.',
+        });
+      }
+
+      const clippedText = text.slice(0, 120_000);
+      if (imageBase64 && imageBase64.length > 5_500_000) {
+        return res.status(400).json({ ok: false, message: 'Invoice image is too large for AI reading.' });
+      }
+
+      const pool = await getPool();
+      const { row, apiKey, customInstructions } = await resolveFeatureModel(
+        pool,
+        user.id,
+        'invoice_matching'
+      );
+
+      const system = buildInvoiceSystemPrompt(customInstructions);
+      const userText = [
+        fileName ? `File name: ${fileName}` : '',
+        `The user indicated they ${directionHint === 'received' ? 'got paid' : 'paid this'}.`,
+        clippedText
+          ? `Invoice text:\n${clippedText}`
+          : 'Read the attached invoice or receipt image.',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const raw = await completeWithProvider({
+        provider: asProvider(row.provider),
+        apiKey,
+        model: String(row.model || ''),
+        system,
+        userText,
+        imageBase64: imageBase64 || undefined,
+        imageMime: imageBase64 ? imageMime : undefined,
+      });
+
+      const invoice = normalizeInvoicePayload(extractJsonObject(raw));
+      if (!(invoice.total > 0) && !invoice.merchant && !invoice.date) {
+        return res.status(422).json({
+          ok: false,
+          message: 'AI could not read the invoice total, date, or merchant.',
+          invoice,
+        });
+      }
+      return res.json({
+        ok: true,
+        invoice,
+        model: {
+          id: String(row.id),
+          name: row.name,
+          model: row.model,
+          provider: asProvider(row.provider),
+        },
+      });
+    } catch (error) {
+      console.error('[ai] parse-invoice failed', error);
+      const status =
+        error && typeof error === 'object' && 'status' in error
+          ? Number((error as { status: number }).status) || 500
+          : 500;
+      const message =
+        error instanceof Error ? error.message : 'Unable to read invoice with AI.';
       return res.status(status).json({ ok: false, message });
     }
   });
