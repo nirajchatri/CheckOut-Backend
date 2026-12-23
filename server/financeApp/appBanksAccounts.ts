@@ -140,11 +140,10 @@ function parseExternalData(raw: unknown): { bankDetails: BankDetails | null } {
   }
 }
 
-async function resolveAccountsUserId(req: Request, requested: unknown): Promise<number> {
+async function resolveAccountsUserId(req: Request, _requested: unknown): Promise<number> {
   const sessionUser = await getSessionUser(req);
   if (sessionUser) return profileUserIdOf(sessionUser);
-  const userId = Number(requested);
-  return Number.isFinite(userId) && userId > 0 ? userId : 0;
+  return 0;
 }
 
 function mapAccount(row: Row) {
@@ -419,7 +418,7 @@ export function registerBanksAccountsRoutes(app: Express) {
   app.get('/api/accounts', async (req: Request, res: Response) => {
     const userId = await resolveAccountsUserId(req, req.query?.userId);
     if (!Number.isFinite(userId) || userId <= 0) {
-      return res.status(400).json({ ok: false, message: 'userId is required.' });
+      return res.status(401).json({ ok: false, message: 'Sign in required.' });
     }
     try {
       const pool = await getPool();
@@ -444,7 +443,7 @@ export function registerBanksAccountsRoutes(app: Express) {
     const accountType = String(body.accountType ?? '').trim();
     const accountCategory = String(body.accountCategory ?? '').trim();
     if (!Number.isFinite(userId) || userId <= 0) {
-      return res.status(400).json({ ok: false, message: 'userId is required.' });
+      return res.status(401).json({ ok: false, message: 'Sign in required.' });
     }
     if (!accountName) return res.status(400).json({ ok: false, message: 'Account name is required.' });
     if (!accountType) return res.status(400).json({ ok: false, message: 'Account type is required.' });
@@ -501,7 +500,7 @@ export function registerBanksAccountsRoutes(app: Express) {
     const userId = await resolveAccountsUserId(req, body.userId);
     if (!accountId) return res.status(400).json({ ok: false, message: 'Invalid account id.' });
     if (!Number.isFinite(userId) || userId <= 0) {
-      return res.status(400).json({ ok: false, message: 'userId is required.' });
+      return res.status(401).json({ ok: false, message: 'Sign in required.' });
     }
     try {
       const pool = await getPool();
@@ -622,15 +621,15 @@ export function registerBanksAccountsRoutes(app: Express) {
     if (!accountId) {
       return res.status(400).json({ ok: false, message: 'Invalid account id.' });
     }
+    if (!Number.isFinite(userId) || userId <= 0) {
+      return res.status(401).json({ ok: false, message: 'Sign in required.' });
+    }
     try {
       const pool = await getPool();
       await ensureAccountsTable(pool);
       const request = pool.request().input('id', sql.UniqueIdentifier, accountId);
-      let query = `DELETE FROM dbo.Accounts WHERE id = @id`;
-      if (Number.isFinite(userId) && userId > 0) {
-        request.input('userId', sql.Int, userId);
-        query += ` AND userId = @userId`;
-      }
+      request.input('userId', sql.Int, userId);
+      const query = `DELETE FROM dbo.Accounts WHERE id = @id AND userId = @userId`;
       const result = await request.query(query);
       if (!result.rowsAffected?.[0]) {
         return res.status(404).json({ ok: false, message: 'Account not found.' });

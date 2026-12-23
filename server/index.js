@@ -121,6 +121,7 @@ const server = app.listen(port, host, () => {
   for (const url of urls.slice(1)) {
     console.log(`  Also reachable at ${url}`);
   }
+  listenForGoogleRedirect();
   void bootstrapControlDb();
   void bootstrapCheckoutCms();
 });
@@ -132,3 +133,29 @@ server.on('error', (error) => {
   }
   throw error;
 });
+
+function listenForGoogleRedirect() {
+  const raw = String(process.env.GOOGLE_REDIRECT_URI ?? '').trim();
+  if (!raw) return;
+  let redirect;
+  try {
+    redirect = new URL(raw);
+  } catch {
+    console.error('GOOGLE_REDIRECT_URI is not a valid URL.');
+    return;
+  }
+  const localHosts = new Set(['localhost', '127.0.0.1']);
+  if (redirect.protocol !== 'http:' || !localHosts.has(redirect.hostname)) return;
+  const redirectPort = Number(redirect.port || 80);
+  if (!Number.isFinite(redirectPort) || redirectPort === Number(port)) return;
+  const callbackServer = app.listen(redirectPort, host, () => {
+    console.log(`Google OAuth callback listening at ${redirect.origin}${redirect.pathname}`);
+  });
+  callbackServer.on('error', (error) => {
+    if (error && typeof error === 'object' && 'code' in error && error.code === 'EADDRINUSE') {
+      console.error(`Google OAuth callback port ${redirectPort} is already in use.`);
+      return;
+    }
+    console.error('Google OAuth callback listener failed:', error);
+  });
+}

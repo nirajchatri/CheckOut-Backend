@@ -162,6 +162,18 @@ function mapAppUser(row) {
   };
 }
 
+function redirectAuthResult(res, pending, params) {
+  if (pending?.client === "mobile") {
+    const target = new URL("checkout://google-auth");
+    for (const [key, value] of Object.entries(params)) {
+      if (value != null && value !== "") target.searchParams.set(key, String(value));
+    }
+    res.redirect(target.toString());
+    return;
+  }
+  res.redirect(buildFrontendRedirect(pending?.returnTo || "/", params));
+}
+
 function issueAppExchangeCode(user) {
   const code = crypto.randomBytes(24).toString("hex");
   appExchangeCodes.set(code, { user, expiresAt: Date.now() + APP_EXCHANGE_TTL_MS });
@@ -203,8 +215,9 @@ function registerGoogleAuthRoutes(app, options) {
     const returnTo = sanitizeReturnTo(
       String(req.query.returnTo ?? (purpose === "admin" ? "/admin" : "/"))
     );
+    const client = String(req.query.client ?? "") === "mobile" ? "mobile" : "web";
     try {
-      const url = createGoogleAuthUrl({ purpose, returnTo });
+      const url = createGoogleAuthUrl({ purpose, returnTo, client });
       res.redirect(url);
     } catch (error) {
       console.error("Failed to start Google OAuth:", error);
@@ -222,13 +235,11 @@ function registerGoogleAuthRoutes(app, options) {
       return;
     }
     if (error) {
-      res.redirect(
-        buildFrontendRedirect(pending.returnTo, { auth: "error", reason: error || "access_denied" })
-      );
+      redirectAuthResult(res, pending, { auth: "error", reason: error || "access_denied" });
       return;
     }
     if (!code) {
-      res.redirect(buildFrontendRedirect(pending.returnTo, { auth: "error", reason: "missing_code" }));
+      redirectAuthResult(res, pending, { auth: "error", reason: "missing_code" });
       return;
     }
     try {
@@ -276,12 +287,14 @@ function registerGoogleAuthRoutes(app, options) {
       if (pending.purpose === "app") {
         const row = await upsertAppUserFromGoogle(profile);
         if (!row) {
-          res.redirect(
-            buildFrontendRedirect(pending.returnTo, { auth: "error", reason: "user_create_failed" })
-          );
+          redirectAuthResult(res, pending, { auth: "error", reason: "user_create_failed" });
           return;
         }
         const exchangeCode = issueAppExchangeCode(mapAppUser(row));
+        if (pending.client === "mobile") {
+          redirectAuthResult(res, pending, { auth: "google_success", code: exchangeCode });
+          return;
+        }
         const target = new URL(pending.returnTo || "/", getFrontendOrigin());
         target.searchParams.set("auth", "google_success");
         target.searchParams.set("code", exchangeCode);
@@ -304,9 +317,7 @@ function registerGoogleAuthRoutes(app, options) {
       res.redirect(buildFrontendRedirect(pending.returnTo, { auth: "google_success" }));
     } catch (callbackError) {
       console.error("Google OAuth callback failed:", callbackError);
-      res.redirect(
-        buildFrontendRedirect(pending.returnTo, { auth: "error", reason: "oauth_exchange_failed" })
-      );
+      redirectAuthResult(res, pending, { auth: "error", reason: "oauth_exchange_failed" });
     }
   });
 

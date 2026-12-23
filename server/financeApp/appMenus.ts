@@ -75,10 +75,10 @@ const DEFAULT_MENUS = [
   },
   {
     id: 4,
-    menuName: 'Investments',
+    menuName: 'Assets',
     orderNo: 5,
     menuIcon: 'PieChart',
-    menuSubText: 'Portfolios, holdings & fixed deposits',
+    menuSubText: 'Investments & net worth',
     pageLink: 'assets',
     isActive: true,
     submenus: [],
@@ -197,77 +197,7 @@ export function registerAppMenuRoutes(app: Express) {
     try {
       const pool = await getPool();
       await ensureTables(pool);
-      await pool.request().query(`
-        IF NOT EXISTS (SELECT 1 FROM dbo.app_menu WHERE page_link = N'overview')
-        BEGIN
-          INSERT INTO dbo.app_menu (menu_name, order_no, menu_icon, menu_sub_text, page_link, is_active)
-          VALUES (N'Dashboard', 0, N'LayoutDashboard', N'Home overview & widgets', N'overview', 1);
-        END
-        UPDATE dbo.app_menu
-        SET menu_name = N'Investments',
-            menu_sub_text = N'Portfolios, holdings & fixed deposits',
-            updated_at = SYSDATETIME()
-        WHERE page_link = N'assets';
-        IF NOT EXISTS (SELECT 1 FROM dbo.app_menu WHERE page_link = N'help')
-        BEGIN
-          INSERT INTO dbo.app_menu (menu_name, order_no, menu_icon, menu_sub_text, page_link, is_active)
-          VALUES (N'Help & Documents', 9, N'CircleHelp', N'Guides, quick start & FAQs', N'help', 1);
-        END
-        UPDATE dbo.app_menu
-        SET is_active = 0, updated_at = SYSDATETIME()
-        WHERE page_link = N'investments' AND is_active = 1;
-      `);
-      // Hide standalone Transactions menu; txn pages live under Accounts.
-      await pool.request().query(`
-        UPDATE dbo.app_menu
-        SET is_active = 0, updated_at = SYSDATETIME()
-        WHERE page_link = N'transactions' AND is_active = 1;
-
-        UPDATE dbo.app_submenu
-        SET is_active = 0, updated_at = SYSDATETIME()
-        WHERE page_link IN (N'transactions', N'transaction-groups')
-          AND menu_id IN (SELECT id FROM dbo.app_menu WHERE page_link = N'transactions');
-      `);
-      await pool.request().query(`
-        DECLARE @accountsMenuId INT =
-          (SELECT TOP 1 id FROM dbo.app_menu WHERE page_link = N'banks' ORDER BY id ASC);
-        IF @accountsMenuId IS NOT NULL
-        BEGIN
-          IF NOT EXISTS (
-            SELECT 1 FROM dbo.app_submenu
-            WHERE menu_id = @accountsMenuId AND page_link = N'banks'
-          )
-          BEGIN
-            INSERT INTO dbo.app_submenu
-              (menu_id, menu_name, order_no, menu_icon, menu_sub_text, page_link, is_active)
-            VALUES
-              (@accountsMenuId, N'Accounts', 1, N'Landmark',
-               N'Bank accounts & balances', N'banks', 1);
-          END
-          IF NOT EXISTS (
-            SELECT 1 FROM dbo.app_submenu
-            WHERE menu_id = @accountsMenuId AND page_link = N'transactions'
-          )
-          BEGIN
-            INSERT INTO dbo.app_submenu
-              (menu_id, menu_name, order_no, menu_icon, menu_sub_text, page_link, is_active)
-            VALUES
-              (@accountsMenuId, N'All Transactions', 2, N'ListOrdered',
-               N'Browse & filter transactions', N'transactions', 1);
-          END
-          IF NOT EXISTS (
-            SELECT 1 FROM dbo.app_submenu
-            WHERE menu_id = @accountsMenuId AND page_link = N'transaction-groups'
-          )
-          BEGIN
-            INSERT INTO dbo.app_submenu
-              (menu_id, menu_name, order_no, menu_icon, menu_sub_text, page_link, is_active)
-            VALUES
-              (@accountsMenuId, N'Group Transactions', 3, N'ListTree',
-               N'Bundled related transactions', N'transaction-groups', 1);
-          END
-        END
-      `);
+      // Menus are owned by Admin CRUD. GET must not rewrite names, links, or active flags.
       const menusResult = await pool.request().query(`
         SELECT id, menu_name, order_no, menu_icon, menu_sub_text, page_link, is_active
         FROM dbo.app_menu

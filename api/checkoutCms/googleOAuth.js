@@ -77,6 +77,7 @@ function createGoogleAuthUrl(options) {
   pendingOAuthStates.set(state, {
     purpose: options.purpose,
     returnTo,
+    client: options.client === "mobile" ? "mobile" : "web",
     expiresAt: Date.now() + OAUTH_STATE_TTL_MS
   });
   return oauth2Client.generateAuthUrl({

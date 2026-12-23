@@ -238,7 +238,10 @@ function authUser(req: Request): AuthUser {
 export function registerNotificationRoutes(app: Express) {
   app.get('/api/notifications', (req: Request, res: Response, next: NextFunction) => {
     const cookie = String(req.headers.cookie || '');
-    if (!cookie.includes('checkout_app_session=')) return next('route');
+    const authorization = String(req.headers.authorization || '');
+    if (!cookie.includes('checkout_app_session=') && !/^Bearer\s+\S+/i.test(authorization)) {
+      return next('route');
+    }
     return requireAuth(req, res, next);
   }, async (req, res) => {
     try {

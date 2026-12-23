@@ -5,6 +5,9 @@ import { ensureAuthTables, getPool, sql } from './db.js';
 const SESSION_COOKIE = 'checkout_app_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_IDLE_MS = 5 * 60 * 1000;
+const MOBILE_SESSION_IDLE_MS = 7 * 24 * 60 * 60 * 1000;
+const MOBILE_CLIENT = 'checkout-mobile';
+const SESSION_TOUCH_PERSIST_MS = 60 * 1000;
 const APP_BUILD_ID = String(process.env.APP_BUILD_ID || `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
 const APP_STARTED_AT = new Date().toISOString();
 
@@ -18,10 +21,29 @@ type SessionRecord = {
   userAgent: string;
   ip: string;
   label: string;
+  client: string;
+  lastPersistedAt?: number;
 };
 
+function idleLimitMs(record: SessionRecord): number {
+  return record.client === MOBILE_CLIENT ? MOBILE_SESSION_IDLE_MS : SESSION_IDLE_MS;
+}
+
 function sessionIdleExpired(record: SessionRecord, now = Date.now()): boolean {
-  return now - Number(record.lastUserActiveAt || record.lastActiveAt || 0) > SESSION_IDLE_MS;
+  return now - Number(record.lastUserActiveAt || record.lastActiveAt || 0) > idleLimitMs(record);
+}
+
+function requestClient(req: Request): string {
+  return String(req.headers['x-client'] || '').trim().toLowerCase() === MOBILE_CLIENT
+    ? MOBILE_CLIENT
+    : 'web';
+}
+
+function readBearerToken(req: Request): string | undefined {
+  const header = String(req.headers.authorization || '');
+  const match = /^Bearer\s+(\S+)/i.exec(header);
+  const token = match?.[1]?.trim();
+  return token || undefined;
 }
 
 /** token → session metadata (in-memory; shared across browsers on this server) */
@@ -367,9 +389,137 @@ function parseCookies(header: string | undefined): Record<string, string> {
   return out;
 }
 
-function issueSessionCookie(req: Request, res: Response, userId: number): string {
+let sessionsLoaded = false;
+let sessionsLoadPromise: Promise<void> | null = null;
+
+function readSessionToken(req: Request): string | undefined {
   const cookies = parseCookies(req.headers.cookie);
-  const previous = cookies[SESSION_COOKIE];
+  if (cookies[SESSION_COOKIE]) return cookies[SESSION_COOKIE];
+  return readBearerToken(req);
+}
+
+function sessionRowToRecord(row: Record<string, unknown>): SessionRecord | null {
+  const userId = Number(row.userId);
+  if (!Number.isFinite(userId) || userId <= 0) return null;
+  const expiresAt = new Date(String(row.expiresAt)).getTime();
+  const createdAt = new Date(String(row.createdAt)).getTime();
+  const lastActiveAt = new Date(String(row.lastActiveAt)).getTime();
+  const lastUserActiveAt = new Date(String(row.lastUserActiveAt)).getTime();
+  if (!Number.isFinite(expiresAt)) return null;
+  return {
+    id: String(row.sessionId || ''),
+    userId,
+    expiresAt,
+    createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+    lastActiveAt: Number.isFinite(lastActiveAt) ? lastActiveAt : Date.now(),
+    lastUserActiveAt: Number.isFinite(lastUserActiveAt) ? lastUserActiveAt : Date.now(),
+    userAgent: String(row.userAgent || ''),
+    ip: String(row.ip || ''),
+    label: String(row.label || ''),
+    client: String(row.client || 'web') === MOBILE_CLIENT ? MOBILE_CLIENT : 'web',
+    lastPersistedAt: Date.now(),
+  };
+}
+
+async function persistSession(token: string, record: SessionRecord): Promise<void> {
+  try {
+    const pool = await getPool();
+    await ensureAuthTables(pool);
+    await pool
+      .request()
+      .input('token', sql.NVarChar(128), token)
+      .input('sessionId', sql.NVarChar(64), record.id)
+      .input('userId', sql.Int, record.userId)
+      .input('expiresAt', sql.DateTime2, new Date(record.expiresAt))
+      .input('createdAt', sql.DateTime2, new Date(record.createdAt))
+      .input('lastActiveAt', sql.DateTime2, new Date(record.lastActiveAt))
+      .input('lastUserActiveAt', sql.DateTime2, new Date(record.lastUserActiveAt))
+      .input('userAgent', sql.NVarChar(512), record.userAgent.slice(0, 512))
+      .input('ip', sql.NVarChar(64), record.ip.slice(0, 64))
+      .input('label', sql.NVarChar(120), record.label.slice(0, 120))
+      .input('client', sql.NVarChar(32), record.client).query(`
+        MERGE dbo.app_sessions AS target
+        USING (SELECT @token AS token) AS source
+          ON target.token = source.token
+        WHEN MATCHED THEN
+          UPDATE SET
+            last_active_at = @lastActiveAt,
+            last_user_active_at = @lastUserActiveAt,
+            expires_at = @expiresAt
+        WHEN NOT MATCHED THEN
+          INSERT (
+            token, session_id, user_id, expires_at, created_at,
+            last_active_at, last_user_active_at, user_agent, ip, label, client
+          )
+          VALUES (
+            @token, @sessionId, @userId, @expiresAt, @createdAt,
+            @lastActiveAt, @lastUserActiveAt, @userAgent, @ip, @label, @client
+          );
+      `);
+    record.lastPersistedAt = Date.now();
+  } catch (error) {
+    console.error('[auth] Unable to persist session', error);
+  }
+}
+
+async function deletePersistedSession(token: string): Promise<void> {
+  if (!token) return;
+  try {
+    const pool = await getPool();
+    await pool.request().input('token', sql.NVarChar(128), token).query(`
+      DELETE FROM dbo.app_sessions WHERE token = @token
+    `);
+  } catch (error) {
+    console.error('[auth] Unable to delete session', error);
+  }
+}
+
+async function dropSession(token: string): Promise<void> {
+  if (!token) return;
+  sessions.delete(token);
+  await deletePersistedSession(token);
+}
+
+async function ensureSessionsLoaded(): Promise<void> {
+  if (sessionsLoaded) return;
+  if (!sessionsLoadPromise) {
+    sessionsLoadPromise = (async () => {
+      try {
+        const pool = await getPool();
+        await ensureAuthTables(pool);
+        await pool.request().query(`
+          DELETE FROM dbo.app_sessions WHERE expires_at < SYSDATETIME()
+        `);
+        const result = await pool.request().query(`
+          SELECT token, session_id AS sessionId, user_id AS userId, expires_at AS expiresAt,
+                 created_at AS createdAt, last_active_at AS lastActiveAt,
+                 last_user_active_at AS lastUserActiveAt, user_agent AS userAgent,
+                 ip, label, client
+          FROM dbo.app_sessions
+          WHERE expires_at >= SYSDATETIME()
+        `);
+        for (const row of result.recordset || []) {
+          const token = String(row.token || '');
+          const record = sessionRowToRecord(row as Record<string, unknown>);
+          if (!token || !record) continue;
+          if (sessionIdleExpired(record)) {
+            await deletePersistedSession(token);
+            continue;
+          }
+          sessions.set(token, record);
+        }
+        sessionsLoaded = true;
+      } catch (error) {
+        sessionsLoadPromise = null;
+        console.error('[auth] Unable to load sessions', error);
+      }
+    })();
+  }
+  await sessionsLoadPromise;
+}
+
+function issueSessionCookie(req: Request, res: Response, userId: number): string {
+  const previous = readSessionToken(req);
   if (previous) sessions.delete(previous);
 
   const sessionToken = crypto.randomBytes(32).toString('hex');
@@ -385,6 +535,8 @@ function issueSessionCookie(req: Request, res: Response, userId: number): string
     userAgent,
     ip: clientIp(req),
     label: sessionLabelFromUa(userAgent),
+    client: requestClient(req),
+    lastPersistedAt: 0,
   });
   res.setHeader(
     'Set-Cookie',
@@ -400,22 +552,38 @@ async function issueSession(
 ): Promise<{ sessionToken: string; deviceToken: string }> {
   const pool = await getPool();
   await ensureAuthTables(pool);
+  await ensureSessionsLoaded();
+  const previous = readSessionToken(req);
   const sessionToken = issueSessionCookie(req, res, userId);
+  if (previous && previous !== sessionToken) await deletePersistedSession(previous);
+  const record = sessions.get(sessionToken);
+  if (record) await persistSession(sessionToken, record);
   const deviceToken = await issueDeviceToken(pool, userId);
   return { sessionToken, deviceToken };
 }
 
-function clearSession(req: Request, res: Response) {
-  const cookies = parseCookies(req.headers.cookie);
-  const token = cookies[SESSION_COOKIE];
-  if (token) sessions.delete(token);
+async function clearSession(req: Request, res: Response) {
+  const token = readSessionToken(req);
+  if (token) await dropSession(token);
   res.setHeader('Set-Cookie', `${SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
 }
 
 function pruneExpiredSessions() {
   const now = Date.now();
   for (const [token, record] of sessions) {
-    if (record.expiresAt < now || sessionIdleExpired(record, now)) sessions.delete(token);
+    if (record.expiresAt < now || sessionIdleExpired(record, now)) {
+      sessions.delete(token);
+      void deletePersistedSession(token);
+    }
+  }
+}
+
+function touchSession(token: string, record: SessionRecord, userActive = false) {
+  const now = Date.now();
+  record.lastActiveAt = now;
+  if (userActive) record.lastUserActiveAt = now;
+  if (!record.lastPersistedAt || now - record.lastPersistedAt >= SESSION_TOUCH_PERSIST_MS) {
+    void persistSession(token, record);
   }
 }
 
@@ -580,16 +748,17 @@ async function insertUser(
 }
 
 export async function getSessionUser(req: Request): Promise<AuthUser | null> {
-  const cookies = parseCookies(req.headers.cookie);
-  const token = cookies[SESSION_COOKIE];
+  await ensureSessionsLoaded();
+  const token = readSessionToken(req);
   if (!token) return null;
   const session = sessions.get(token);
   const now = Date.now();
   if (!session || session.expiresAt < now || sessionIdleExpired(session, now)) {
-    if (session) sessions.delete(token);
+    if (session) await dropSession(token);
+    else await deletePersistedSession(token);
     return null;
   }
-  session.lastActiveAt = now;
+  touchSession(token, session);
   const pool = await getPool();
   await ensureAuthTables(pool);
   const row = await findUserById(pool, session.userId);
@@ -712,11 +881,12 @@ export function registerAuthRoutes(app: Express) {
         return res.status(500).json({ ok: false, message: 'Unable to create account.' });
       }
 
-      const { deviceToken } = await issueSession(req, res, Number(row.id));
+      const { sessionToken, deviceToken } = await issueSession(req, res, Number(row.id));
       return res.json({
         ok: true,
         message: 'Account created successfully.',
         user: mapUser(row),
+        sessionToken,
         deviceToken,
       });
     } catch (error) {
@@ -833,11 +1003,12 @@ export function registerAuthRoutes(app: Express) {
         return res.status(500).json({ ok: false, message: 'Unable to create or load user.' });
       }
 
-      const { deviceToken } = await issueSession(req, res, Number(row.id));
+      const { sessionToken, deviceToken } = await issueSession(req, res, Number(row.id));
       return res.json({
         ok: true,
         message: 'Signed in successfully.',
         user: mapUser(row),
+        sessionToken,
         deviceToken,
       });
     } catch (error) {
@@ -870,11 +1041,12 @@ export function registerAuthRoutes(app: Express) {
           message: 'Invalid mobile number or password. Use OTP login if you have not set a password.',
         });
       }
-      const { deviceToken } = await issueSession(req, res, Number(row.id));
+      const { sessionToken, deviceToken } = await issueSession(req, res, Number(row.id));
       return res.json({
         ok: true,
         message: 'Signed in successfully.',
         user: mapUser(row),
+        sessionToken,
         deviceToken,
       });
     } catch (error) {
@@ -934,11 +1106,12 @@ export function registerAuthRoutes(app: Express) {
         });
       }
 
-      const { deviceToken } = await issueSession(req, res, Number(row.id));
+      const { sessionToken, deviceToken } = await issueSession(req, res, Number(row.id));
       return res.json({
         ok: true,
         message: 'Signed in with Google.',
         user: mapUser(row),
+        sessionToken,
         deviceToken,
       });
     } catch (error) {
@@ -992,8 +1165,7 @@ export function registerAuthRoutes(app: Express) {
   });
 
   app.post('/api/auth/change-password', (req, res, next) => {
-    const cookies = parseCookies(req.headers.cookie);
-    if (!cookies[SESSION_COOKIE]) return next('route');
+    if (!readSessionToken(req)) return next('route');
     return requireAuth(req, res, next);
   }, async (req, res) => {
     const password = String(req.body?.password ?? req.body?.newPassword ?? '');
@@ -1076,14 +1248,11 @@ export function registerAuthRoutes(app: Express) {
   });
 
   app.post('/api/auth/activity', requireAuth, (req, res) => {
-    const cookies = parseCookies(req.headers.cookie);
-    const token = cookies[SESSION_COOKIE];
+    const token = readSessionToken(req);
     const session = token ? sessions.get(token) : undefined;
-    if (!session) return res.status(401).json({ ok: false, message: 'Sign in required.' });
-    const now = Date.now();
-    session.lastUserActiveAt = now;
-    session.lastActiveAt = now;
-    return res.json({ ok: true, idleMs: SESSION_IDLE_MS });
+    if (!token || !session) return res.status(401).json({ ok: false, message: 'Sign in required.' });
+    touchSession(token, session, true);
+    return res.json({ ok: true, idleMs: idleLimitMs(session) });
   });
 
   app.get('/api/auth/me', async (req, res) => {
@@ -1264,12 +1433,12 @@ export function registerAuthRoutes(app: Express) {
         return res.status(401).json({ ok: false, message: 'Account not found.' });
       }
 
-      const deviceToken = await issueDeviceToken(pool, userId);
-      issueSessionCookie(req, res, userId);
+      const { sessionToken, deviceToken } = await issueSession(req, res, userId);
       return res.json({
         ok: true,
         message: 'Unlocked with PIN.',
         user: mapUser(row),
+        sessionToken,
         deviceToken,
       });
     } catch (error) {
@@ -1307,11 +1476,17 @@ export function registerAuthRoutes(app: Express) {
       }
 
       await touchDeviceToken(pool, deviceToken);
-      issueSessionCookie(req, res, record.userId);
+      await ensureSessionsLoaded();
+      const previous = readSessionToken(req);
+      const sessionToken = issueSessionCookie(req, res, record.userId);
+      if (previous && previous !== sessionToken) await deletePersistedSession(previous);
+      const session = sessions.get(sessionToken);
+      if (session) await persistSession(sessionToken, session);
       return res.json({
         ok: true,
         message: 'Unlocked.',
         user: mapUser(row),
+        sessionToken,
         deviceToken,
       });
     } catch (error) {
@@ -1321,25 +1496,23 @@ export function registerAuthRoutes(app: Express) {
   });
 
   app.get('/api/auth/sessions', requireAuth, (req, res) => {
-    const cookies = parseCookies(req.headers.cookie);
-    const token = cookies[SESSION_COOKIE];
+    const token = readSessionToken(req);
     const user = (req as Request & { authUser?: AuthUser }).authUser!;
     return res.json({ ok: true, sessions: listSessionsForUser(user.id, token) });
   });
 
-  app.delete('/api/auth/sessions/:id', requireAuth, (req, res) => {
+  app.delete('/api/auth/sessions/:id', requireAuth, async (req, res) => {
     const sessionId = String(req.params.id || '').trim();
     if (!sessionId) return res.status(400).json({ ok: false, message: 'Session id required.' });
 
-    const cookies = parseCookies(req.headers.cookie);
-    const currentToken = cookies[SESSION_COOKIE];
+    const currentToken = readSessionToken(req);
     const user = (req as Request & { authUser?: AuthUser }).authUser!;
 
     let removed = false;
     let revokedCurrent = false;
     for (const [token, record] of sessions) {
       if (record.id !== sessionId || record.userId !== user.id) continue;
-      sessions.delete(token);
+      await dropSession(token);
       removed = true;
       if (token === currentToken) {
         revokedCurrent = true;
@@ -1357,15 +1530,14 @@ export function registerAuthRoutes(app: Express) {
     });
   });
 
-  app.post('/api/auth/sessions/revoke-others', requireAuth, (req, res) => {
-    const cookies = parseCookies(req.headers.cookie);
-    const currentToken = cookies[SESSION_COOKIE];
+  app.post('/api/auth/sessions/revoke-others', requireAuth, async (req, res) => {
+    const currentToken = readSessionToken(req);
     const user = (req as Request & { authUser?: AuthUser }).authUser!;
     let revoked = 0;
-    for (const [token, record] of sessions) {
+    for (const [token, record] of [...sessions.entries()]) {
       if (record.userId !== user.id) continue;
       if (token === currentToken) continue;
-      sessions.delete(token);
+      await dropSession(token);
       revoked += 1;
     }
     return res.json({
@@ -1376,8 +1548,8 @@ export function registerAuthRoutes(app: Express) {
     });
   });
 
-  app.post('/api/auth/logout', (req, res) => {
-    clearSession(req, res);
+  app.post('/api/auth/logout', async (req, res) => {
+    await clearSession(req, res);
     return res.json({ ok: true, message: 'Signed out.' });
   });
 

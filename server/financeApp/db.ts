@@ -170,6 +170,28 @@ export async function ensureAuthTables(pool: sql.ConnectionPool): Promise<void> 
     END
   `);
 
+  // App sessions survive Backend restarts so phones stay signed in
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.app_sessions', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.app_sessions (
+        token NVARCHAR(128) NOT NULL CONSTRAINT PK_app_sessions PRIMARY KEY,
+        session_id NVARCHAR(64) NOT NULL,
+        user_id INT NOT NULL,
+        expires_at DATETIME2 NOT NULL,
+        created_at DATETIME2 NOT NULL,
+        last_active_at DATETIME2 NOT NULL,
+        last_user_active_at DATETIME2 NOT NULL,
+        user_agent NVARCHAR(512) NULL,
+        ip NVARCHAR(64) NULL,
+        label NVARCHAR(120) NULL,
+        client NVARCHAR(32) NOT NULL CONSTRAINT DF_app_sessions_client DEFAULT N'web'
+      );
+      CREATE INDEX IX_app_sessions_user ON dbo.app_sessions(user_id);
+      CREATE INDEX IX_app_sessions_expires ON dbo.app_sessions(expires_at);
+    END
+  `);
+
   // Server-side PIN hash so PIN unlock works without relying on in-memory device tokens
   await pool.request().query(`
     IF OBJECT_ID(N'dbo.app_user_pin', N'U') IS NULL
