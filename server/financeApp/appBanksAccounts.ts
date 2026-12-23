@@ -219,6 +219,59 @@ function stringifyExternalData(obj: Record<string, unknown>): string | null {
   return Object.keys(obj).length ? JSON.stringify(obj) : null;
 }
 
+function sqlDateOrNull(value: string | null | undefined): string | null {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  const day = raw.slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null;
+}
+
+function formatSqlDate(value: unknown): string | null {
+  if (value == null || value === '') return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const year = value.getUTCFullYear();
+    const month = String(value.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(value.getUTCDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  }
+  const raw = String(value);
+  return /^\d{4}-\d{2}-\d{2}/.test(raw) ? raw.slice(0, 10) : null;
+}
+
+function withVehicleColumnFallback(
+  details: VehicleDetails | null,
+  row: Row
+): VehicleDetails | null {
+  const purchasePrice =
+    details?.purchasePrice ??
+    (row.purchasePrice == null || row.purchasePrice === '' ? null : Number(row.purchasePrice));
+  const purchaseDate = details?.purchaseDate || formatSqlDate(row.purchaseDate);
+  if (!details) {
+    if (purchasePrice == null && !purchaseDate) return null;
+    return {
+      make: '',
+      model: '',
+      trim: '',
+      year: null,
+      vehicleClass: 'suv',
+      depreciationPattern: 'class_default',
+      customRatePct: null,
+      mileage: null,
+      purchasePrice: Number.isFinite(purchasePrice as number) ? (purchasePrice as number) : null,
+      purchaseDate,
+      linkedLoanIds: [],
+      overrides: [],
+      valueHistory: [],
+      valueAsOf: '',
+    };
+  }
+  return {
+    ...details,
+    purchasePrice: Number.isFinite(purchasePrice as number) ? (purchasePrice as number) : details.purchasePrice,
+    purchaseDate: purchaseDate || details.purchaseDate,
+  };
+}
+
 async function resolveAccountsUserId(req: Request, _requested: unknown): Promise<number> {
   const sessionUser = await getSessionUser(req);
   if (sessionUser) return profileUserIdOf(sessionUser);
@@ -229,6 +282,7 @@ function mapAccount(row: Row) {
   const bankExternal = row.externalId != null ? String(row.externalId) : '';
   const bankMatch = /^bank:(\d+)$/i.exec(bankExternal);
   const { bankDetails, vehicleDetails } = parseExternalData(row.externalData);
+  const isVehicle = /vehicle/i.test(String(row.type || '')) || String(row.logoIcon || '').toLowerCase() === 'vehicle';
   return {
     id: row.id != null ? String(row.id).replace(/[{}]/g, '').trim().toLowerCase() : '',
     userId: Number(row.userId) || 0,
@@ -246,7 +300,9 @@ function mapAccount(row: Row) {
     status: row.status != null ? String(row.status) : 'active',
     createdAt: null as string | null,
     bankDetails,
-    vehicleDetails,
+    vehicleDetails: isVehicle ? withVehicleColumnFallback(vehicleDetails, row) : vehicleDetails,
+    purchasePrice: row.purchasePrice == null ? null : round3(Number(row.purchasePrice) || 0),
+    purchaseDate: formatSqlDate(row.purchaseDate),
   };
 }
 
@@ -505,7 +561,8 @@ export function registerBanksAccountsRoutes(app: Express) {
       await ensureAccountsTable(pool);
       const result = await pool.request().input('userId', sql.Int, userId).query(`
         SELECT id, userId, name, [type], accountCategory, currencyCode, initialBalance, creditLimit,
-               currentBalance, defaultPaymentType, externalUrl, logoIcon, externalId, status, externalData
+               currentBalance, defaultPaymentType, externalUrl, logoIcon, externalId, status, externalData,
+               purchasePrice, purchaseDate
         FROM dbo.Accounts
         WHERE userId = @userId
         ORDER BY name ASC
@@ -554,22 +611,25 @@ export function registerBanksAccountsRoutes(app: Express) {
         .input('logoIcon', sql.NVarChar, String(body.icon ?? '').trim() || null)
         .input('externalId', sql.NVarChar, externalId)
         .input('externalData', sql.NVarChar(sql.MAX), externalData)
+        .input('purchasePrice', sql.Decimal(18, 3), vehicleDetails?.purchasePrice ?? null)
+        .input('purchaseDate', sql.Date, sqlDateOrNull(vehicleDetails?.purchaseDate))
         .query(`
           INSERT INTO dbo.Accounts (
             id, userId, name, [type], accountCategory, currencyCode,
             initialBalance, refInitialBalance, currentBalance, refCurrentBalance,
             creditLimit, refCreditLimit, defaultPaymentType, externalUrl, logoIcon,
-            externalId, externalData, status, excludeFromStats
+            externalId, externalData, status, excludeFromStats, purchasePrice, purchaseDate
           )
           OUTPUT INSERTED.id, INSERTED.userId, INSERTED.name, INSERTED.[type], INSERTED.accountCategory,
                  INSERTED.currencyCode, INSERTED.initialBalance, INSERTED.creditLimit,
                  INSERTED.currentBalance, INSERTED.defaultPaymentType, INSERTED.externalUrl,
-                 INSERTED.logoIcon, INSERTED.externalId, INSERTED.status, INSERTED.externalData
+                 INSERTED.logoIcon, INSERTED.externalId, INSERTED.status, INSERTED.externalData,
+                 INSERTED.purchasePrice, INSERTED.purchaseDate
           VALUES (
             NEWID(), @userId, @name, @type, @accountCategory, @currencyCode,
             @initialBalance, @initialBalance, @initialBalance, @initialBalance,
             @creditLimit, @creditLimit, @defaultPaymentType, @externalUrl, @logoIcon,
-            @externalId, @externalData, N'active', 0
+            @externalId, @externalData, N'active', 0, @purchasePrice, @purchaseDate
           )
         `);
       return res.json({ ok: true, account: mapAccount((inserted.recordset?.[0] || {}) as Row) });
@@ -679,8 +739,17 @@ export function registerBanksAccountsRoutes(app: Express) {
         }
         if (patchVehicleDetails) {
           const vehicleDetails = sanitizeVehicleDetails(body.vehicleDetails);
-          if (vehicleDetails == null) delete existing.vehicleDetails;
-          else existing.vehicleDetails = vehicleDetails;
+          if (vehicleDetails == null) {
+            delete existing.vehicleDetails;
+            reqDb.input('purchasePrice', sql.Decimal(18, 3), null);
+            reqDb.input('purchaseDate', sql.Date, null);
+          } else {
+            existing.vehicleDetails = vehicleDetails;
+            reqDb.input('purchasePrice', sql.Decimal(18, 3), vehicleDetails.purchasePrice);
+            reqDb.input('purchaseDate', sql.Date, sqlDateOrNull(vehicleDetails.purchaseDate));
+          }
+          sets.push('purchasePrice = @purchasePrice');
+          sets.push('purchaseDate = @purchaseDate');
         }
         reqDb.input('externalData', sql.NVarChar(sql.MAX), stringifyExternalData(existing));
         sets.push('externalData = @externalData');
@@ -695,7 +764,8 @@ export function registerBanksAccountsRoutes(app: Express) {
         OUTPUT INSERTED.id, INSERTED.userId, INSERTED.name, INSERTED.[type], INSERTED.accountCategory,
                INSERTED.currencyCode, INSERTED.initialBalance, INSERTED.creditLimit,
                INSERTED.currentBalance, INSERTED.defaultPaymentType, INSERTED.externalUrl,
-               INSERTED.logoIcon, INSERTED.externalId, INSERTED.status, INSERTED.externalData
+               INSERTED.logoIcon, INSERTED.externalId, INSERTED.status, INSERTED.externalData,
+               INSERTED.purchasePrice, INSERTED.purchaseDate
         WHERE id = @id AND userId = @userId
       `);
       if (!updated.recordset?.[0]) {
