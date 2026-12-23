@@ -3,6 +3,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { registerAuthRoutes } from './auth.js';
 import { registerAppMenuRoutes } from './appMenus.js';
 import { registerBanksAccountsRoutes } from './appBanksAccounts.js';
+import { registerVehicleRoutes } from './vehicles.js';
 import { registerAccountGroupRoutes } from './accountGroups.js';
 import { registerNotificationRoutes } from './notifications.js';
 import { registerAppearanceRoutes } from './appearance.js';
@@ -78,6 +79,7 @@ export function registerFinanceAppRoutes(app: Express) {
   registerAuthRoutes(app);
   registerAppMenuRoutes(app);
   registerBanksAccountsRoutes(app);
+  registerVehicleRoutes(app);
   registerAccountGroupRoutes(app);
   registerNotificationRoutes(app);
   registerAppearanceRoutes(app);

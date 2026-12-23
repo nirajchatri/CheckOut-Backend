@@ -36,6 +36,7 @@ export const RESERVED_BLUEPRINT_SLUGS = new Set([
   'users',
   'admin',
   'accounts',
+  'vehicles',
   'account-groups',
   'account-groupings',
   'banks',

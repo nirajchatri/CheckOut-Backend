@@ -1,6 +1,15 @@
 import type { Express, Request, Response } from 'express';
 import { getPool, sql } from './db.js';
 import { getSessionUser, profileUserIdOf } from './auth.js';
+import {
+  deleteVehicleForAccount,
+  ensureVehicleTables,
+  loadVehicleDetailsByUser,
+  sanitizeVehicleDetails,
+  stripVehicleDataFromAccount,
+  upsertVehicleForAccount,
+  type VehicleDetails,
+} from './vehicles.js';
 
 type Row = Record<string, unknown>;
 
@@ -128,68 +137,6 @@ function sanitizeBankDetails(raw: unknown): BankDetails | null {
   return details;
 }
 
-const VEHICLE_CLASSES = new Set(['sedan', 'suv', 'truck', 'luxury', 'coupe', 'van', 'hatchback', 'motorcycle']);
-const DEPRECIATION_PATTERNS = new Set(['class_default', 'slow', 'average', 'fast', 'custom']);
-
-type VehicleDetails = {
-  make: string;
-  model: string;
-  trim: string;
-  year: number | null;
-  vehicleClass: string;
-  depreciationPattern: string;
-  customRatePct: number | null;
-  mileage: number | null;
-  purchasePrice: number | null;
-  purchaseDate: string | null;
-  linkedLoanIds: string[];
-  overrides: unknown[];
-  valueHistory: unknown[];
-  valueAsOf: string;
-};
-
-function clipText(value: unknown, max: number): string {
-  return String(value ?? '').trim().slice(0, max);
-}
-
-function finiteOrNull(value: unknown): number | null {
-  if (value == null || value === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
-
-function sanitizeVehicleDetails(raw: unknown): VehicleDetails | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const o = raw as Record<string, unknown>;
-  const yearNum = finiteOrNull(o.year);
-  const year = yearNum != null && yearNum >= 1900 && yearNum <= 2100 ? Math.round(yearNum) : null;
-  const vehicleClass = VEHICLE_CLASSES.has(String(o.vehicleClass || '')) ? String(o.vehicleClass) : 'suv';
-  const depreciationPattern = DEPRECIATION_PATTERNS.has(String(o.depreciationPattern || ''))
-    ? String(o.depreciationPattern)
-    : 'class_default';
-  const linkedLoanIds = Array.isArray(o.linkedLoanIds)
-    ? o.linkedLoanIds.map((id) => clipText(id, 80)).filter(Boolean).slice(0, 20)
-    : [];
-  const overrides = Array.isArray(o.overrides) ? o.overrides.slice(0, 120) : [];
-  const valueHistory = Array.isArray(o.valueHistory) ? o.valueHistory.slice(0, 240) : [];
-  return {
-    make: clipText(o.make, 80),
-    model: clipText(o.model, 80),
-    trim: clipText(o.trim, 80),
-    year,
-    vehicleClass,
-    depreciationPattern,
-    customRatePct: finiteOrNull(o.customRatePct),
-    mileage: finiteOrNull(o.mileage),
-    purchasePrice: finiteOrNull(o.purchasePrice),
-    purchaseDate: clipText(o.purchaseDate, 32) || null,
-    linkedLoanIds,
-    overrides,
-    valueHistory,
-    valueAsOf: clipText(o.valueAsOf, 32),
-  };
-}
-
 function parseExternalObject(raw: unknown): Record<string, unknown> {
   if (raw == null || raw === '') return {};
   try {
@@ -217,13 +164,6 @@ function parseExternalData(raw: unknown): { bankDetails: BankDetails | null; veh
 
 function stringifyExternalData(obj: Record<string, unknown>): string | null {
   return Object.keys(obj).length ? JSON.stringify(obj) : null;
-}
-
-function sqlDateOrNull(value: string | null | undefined): string | null {
-  const raw = String(value || '').trim();
-  if (!raw) return null;
-  const day = raw.slice(0, 10);
-  return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : null;
 }
 
 function formatSqlDate(value: unknown): string | null {
@@ -278,11 +218,14 @@ async function resolveAccountsUserId(req: Request, _requested: unknown): Promise
   return 0;
 }
 
-function mapAccount(row: Row) {
+function mapAccount(row: Row, vehicleDetails: VehicleDetails | null = null) {
   const bankExternal = row.externalId != null ? String(row.externalId) : '';
   const bankMatch = /^bank:(\d+)$/i.exec(bankExternal);
-  const { bankDetails, vehicleDetails } = parseExternalData(row.externalData);
+  const parsed = parseExternalData(row.externalData);
   const isVehicle = /vehicle/i.test(String(row.type || '')) || String(row.logoIcon || '').toLowerCase() === 'vehicle';
+  const resolvedVehicle = isVehicle
+    ? vehicleDetails || withVehicleColumnFallback(parsed.vehicleDetails, row)
+    : null;
   return {
     id: row.id != null ? String(row.id).replace(/[{}]/g, '').trim().toLowerCase() : '',
     userId: Number(row.userId) || 0,
@@ -299,10 +242,10 @@ function mapAccount(row: Row) {
     icon: row.logoIcon != null ? String(row.logoIcon) : '',
     status: row.status != null ? String(row.status) : 'active',
     createdAt: null as string | null,
-    bankDetails,
-    vehicleDetails: isVehicle ? withVehicleColumnFallback(vehicleDetails, row) : vehicleDetails,
-    purchasePrice: row.purchasePrice == null ? null : round3(Number(row.purchasePrice) || 0),
-    purchaseDate: formatSqlDate(row.purchaseDate),
+    bankDetails: parsed.bankDetails,
+    vehicleDetails: resolvedVehicle,
+    purchasePrice: resolvedVehicle?.purchasePrice ?? (row.purchasePrice == null ? null : round3(Number(row.purchasePrice) || 0)),
+    purchaseDate: resolvedVehicle?.purchaseDate ? String(resolvedVehicle.purchaseDate).slice(0, 10) : formatSqlDate(row.purchaseDate),
   };
 }
 
@@ -559,6 +502,7 @@ export function registerBanksAccountsRoutes(app: Express) {
     try {
       const pool = await getPool();
       await ensureAccountsTable(pool);
+      await ensureVehicleTables(pool);
       const result = await pool.request().input('userId', sql.Int, userId).query(`
         SELECT id, userId, name, [type], accountCategory, currencyCode, initialBalance, creditLimit,
                currentBalance, defaultPaymentType, externalUrl, logoIcon, externalId, status, externalData,
@@ -567,7 +511,17 @@ export function registerBanksAccountsRoutes(app: Express) {
         WHERE userId = @userId
         ORDER BY name ASC
       `);
-      return res.json({ ok: true, accounts: (result.recordset || []).map(mapAccount) });
+      const vehicleMap = await loadVehicleDetailsByUser(pool, userId);
+      return res.json({
+        ok: true,
+        accounts: (result.recordset || []).map((row) => {
+          const accountId = String((row as Row).id || '')
+            .replace(/[{}]/g, '')
+            .trim()
+            .toLowerCase();
+          return mapAccount(row as Row, vehicleMap.get(accountId) || null);
+        }),
+      });
     } catch (error) {
       return res.status(500).json({ ok: false, message: errorMessage(error, 'Unable to load accounts.') });
     }
@@ -587,6 +541,7 @@ export function registerBanksAccountsRoutes(app: Express) {
     try {
       const pool = await getPool();
       await ensureAccountsTable(pool);
+      await ensureVehicleTables(pool);
       const balance = round3(Number(body.initialBalance) || 0);
       const creditLimit = round3(Number(body.creditLimit) || 0);
       const bankId = Number(body.bankId) > 0 ? Number(body.bankId) : null;
@@ -595,7 +550,6 @@ export function registerBanksAccountsRoutes(app: Express) {
       const vehicleDetails = sanitizeVehicleDetails(body.vehicleDetails);
       const externalObj: Record<string, unknown> = {};
       if (bankDetails) externalObj.bankDetails = bankDetails;
-      if (vehicleDetails) externalObj.vehicleDetails = vehicleDetails;
       const externalData = stringifyExternalData(externalObj);
       const inserted = await pool
         .request()
@@ -611,14 +565,12 @@ export function registerBanksAccountsRoutes(app: Express) {
         .input('logoIcon', sql.NVarChar, String(body.icon ?? '').trim() || null)
         .input('externalId', sql.NVarChar, externalId)
         .input('externalData', sql.NVarChar(sql.MAX), externalData)
-        .input('purchasePrice', sql.Decimal(18, 3), vehicleDetails?.purchasePrice ?? null)
-        .input('purchaseDate', sql.Date, sqlDateOrNull(vehicleDetails?.purchaseDate))
         .query(`
           INSERT INTO dbo.Accounts (
             id, userId, name, [type], accountCategory, currencyCode,
             initialBalance, refInitialBalance, currentBalance, refCurrentBalance,
             creditLimit, refCreditLimit, defaultPaymentType, externalUrl, logoIcon,
-            externalId, externalData, status, excludeFromStats, purchasePrice, purchaseDate
+            externalId, externalData, status, excludeFromStats
           )
           OUTPUT INSERTED.id, INSERTED.userId, INSERTED.name, INSERTED.[type], INSERTED.accountCategory,
                  INSERTED.currencyCode, INSERTED.initialBalance, INSERTED.creditLimit,
@@ -629,10 +581,18 @@ export function registerBanksAccountsRoutes(app: Express) {
             NEWID(), @userId, @name, @type, @accountCategory, @currencyCode,
             @initialBalance, @initialBalance, @initialBalance, @initialBalance,
             @creditLimit, @creditLimit, @defaultPaymentType, @externalUrl, @logoIcon,
-            @externalId, @externalData, N'active', 0, @purchasePrice, @purchaseDate
+            @externalId, @externalData, N'active', 0
           )
         `);
-      return res.json({ ok: true, account: mapAccount((inserted.recordset?.[0] || {}) as Row) });
+      const created = (inserted.recordset?.[0] || {}) as Row;
+      const createdId = String(created.id || '')
+        .replace(/[{}]/g, '')
+        .trim()
+        .toLowerCase();
+      if (vehicleDetails && createdId) {
+        await upsertVehicleForAccount(pool, userId, createdId, vehicleDetails);
+      }
+      return res.json({ ok: true, account: mapAccount(created, vehicleDetails) });
     } catch (error) {
       return res.status(500).json({ ok: false, message: errorMessage(error, 'Unable to create account.') });
     }
@@ -649,6 +609,7 @@ export function registerBanksAccountsRoutes(app: Express) {
     try {
       const pool = await getPool();
       await ensureAccountsTable(pool);
+      await ensureVehicleTables(pool);
       const reqDb = pool.request().input('id', sql.UniqueIdentifier, accountId).input('userId', sql.Int, userId);
       const sets: string[] = [];
 
@@ -711,7 +672,8 @@ export function registerBanksAccountsRoutes(app: Express) {
       }
       const patchBankDetails = Object.prototype.hasOwnProperty.call(body, 'bankDetails');
       const patchVehicleDetails = Object.prototype.hasOwnProperty.call(body, 'vehicleDetails');
-      if (patchBankDetails || patchVehicleDetails) {
+      let savedVehicleDetails: VehicleDetails | null = null;
+      if (patchBankDetails) {
         let existing: Record<string, unknown> = {};
         try {
           const cur = await pool
@@ -729,49 +691,64 @@ export function registerBanksAccountsRoutes(app: Express) {
             const legacyBank = sanitizeBankDetails(existing);
             existing = legacyBank ? { bankDetails: legacyBank } : {};
           }
+          delete existing.vehicleDetails;
         } catch {
           existing = {};
         }
-        if (patchBankDetails) {
-          const bankDetails = sanitizeBankDetails(body.bankDetails);
-          if (bankDetails == null) delete existing.bankDetails;
-          else existing.bankDetails = bankDetails;
-        }
-        if (patchVehicleDetails) {
-          const vehicleDetails = sanitizeVehicleDetails(body.vehicleDetails);
-          if (vehicleDetails == null) {
-            delete existing.vehicleDetails;
-            reqDb.input('purchasePrice', sql.Decimal(18, 3), null);
-            reqDb.input('purchaseDate', sql.Date, null);
-          } else {
-            existing.vehicleDetails = vehicleDetails;
-            reqDb.input('purchasePrice', sql.Decimal(18, 3), vehicleDetails.purchasePrice);
-            reqDb.input('purchaseDate', sql.Date, sqlDateOrNull(vehicleDetails.purchaseDate));
-          }
-          sets.push('purchasePrice = @purchasePrice');
-          sets.push('purchaseDate = @purchaseDate');
-        }
+        const bankDetails = sanitizeBankDetails(body.bankDetails);
+        if (bankDetails == null) delete existing.bankDetails;
+        else existing.bankDetails = bankDetails;
         reqDb.input('externalData', sql.NVarChar(sql.MAX), stringifyExternalData(existing));
         sets.push('externalData = @externalData');
       }
-      if (sets.length === 0) {
+      if (patchVehicleDetails) {
+        savedVehicleDetails = sanitizeVehicleDetails(body.vehicleDetails);
+        if (savedVehicleDetails) {
+          await upsertVehicleForAccount(pool, userId, accountId, savedVehicleDetails);
+        } else {
+          await deleteVehicleForAccount(pool, accountId, userId);
+        }
+        await stripVehicleDataFromAccount(pool, accountId, userId);
+      }
+      if (sets.length === 0 && !patchVehicleDetails) {
         return res.status(400).json({ ok: false, message: 'No fields to update.' });
       }
 
-      const updated = await reqDb.query(`
-        UPDATE dbo.Accounts
-        SET ${sets.join(', ')}
-        OUTPUT INSERTED.id, INSERTED.userId, INSERTED.name, INSERTED.[type], INSERTED.accountCategory,
-               INSERTED.currencyCode, INSERTED.initialBalance, INSERTED.creditLimit,
-               INSERTED.currentBalance, INSERTED.defaultPaymentType, INSERTED.externalUrl,
-               INSERTED.logoIcon, INSERTED.externalId, INSERTED.status, INSERTED.externalData,
-               INSERTED.purchasePrice, INSERTED.purchaseDate
-        WHERE id = @id AND userId = @userId
-      `);
-      if (!updated.recordset?.[0]) {
+      let updatedRow: Row | undefined;
+      if (sets.length > 0) {
+        const updated = await reqDb.query(`
+          UPDATE dbo.Accounts
+          SET ${sets.join(', ')}
+          OUTPUT INSERTED.id, INSERTED.userId, INSERTED.name, INSERTED.[type], INSERTED.accountCategory,
+                 INSERTED.currencyCode, INSERTED.initialBalance, INSERTED.creditLimit,
+                 INSERTED.currentBalance, INSERTED.defaultPaymentType, INSERTED.externalUrl,
+                 INSERTED.logoIcon, INSERTED.externalId, INSERTED.status, INSERTED.externalData,
+                 INSERTED.purchasePrice, INSERTED.purchaseDate
+          WHERE id = @id AND userId = @userId
+        `);
+        updatedRow = updated.recordset?.[0] as Row | undefined;
+      } else {
+        const current = await pool
+          .request()
+          .input('id', sql.UniqueIdentifier, accountId)
+          .input('userId', sql.Int, userId)
+          .query(`
+            SELECT id, userId, name, [type], accountCategory, currencyCode, initialBalance, creditLimit,
+                   currentBalance, defaultPaymentType, externalUrl, logoIcon, externalId, status, externalData,
+                   purchasePrice, purchaseDate
+            FROM dbo.Accounts
+            WHERE id = @id AND userId = @userId
+          `);
+        updatedRow = current.recordset?.[0] as Row | undefined;
+      }
+      if (!updatedRow) {
         return res.status(404).json({ ok: false, message: 'Account not found.' });
       }
-      return res.json({ ok: true, account: mapAccount(updated.recordset[0] as Row) });
+      if (!savedVehicleDetails) {
+        const vehicleMap = await loadVehicleDetailsByUser(pool, userId);
+        savedVehicleDetails = vehicleMap.get(accountId.replace(/[{}]/g, '').trim().toLowerCase()) || null;
+      }
+      return res.json({ ok: true, account: mapAccount(updatedRow, savedVehicleDetails) });
     } catch (error) {
       return res.status(500).json({ ok: false, message: errorMessage(error, 'Unable to update account.') });
     }
@@ -792,6 +769,8 @@ export function registerBanksAccountsRoutes(app: Express) {
     try {
       const pool = await getPool();
       await ensureAccountsTable(pool);
+      await ensureVehicleTables(pool);
+      await deleteVehicleForAccount(pool, accountId, userId);
       const request = pool.request().input('id', sql.UniqueIdentifier, accountId);
       request.input('userId', sql.Int, userId);
       const query = `DELETE FROM dbo.Accounts WHERE id = @id AND userId = @userId`;
