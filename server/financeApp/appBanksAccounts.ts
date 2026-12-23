@@ -128,16 +128,95 @@ function sanitizeBankDetails(raw: unknown): BankDetails | null {
   return details;
 }
 
-function parseExternalData(raw: unknown): { bankDetails: BankDetails | null } {
-  if (raw == null || raw === '') return { bankDetails: null };
+const VEHICLE_CLASSES = new Set(['sedan', 'suv', 'truck', 'luxury', 'coupe', 'van', 'hatchback', 'motorcycle']);
+const DEPRECIATION_PATTERNS = new Set(['class_default', 'slow', 'average', 'fast', 'custom']);
+
+type VehicleDetails = {
+  make: string;
+  model: string;
+  trim: string;
+  year: number | null;
+  vehicleClass: string;
+  depreciationPattern: string;
+  customRatePct: number | null;
+  mileage: number | null;
+  purchasePrice: number | null;
+  purchaseDate: string | null;
+  linkedLoanIds: string[];
+  overrides: unknown[];
+  valueHistory: unknown[];
+  valueAsOf: string;
+};
+
+function clipText(value: unknown, max: number): string {
+  return String(value ?? '').trim().slice(0, max);
+}
+
+function finiteOrNull(value: unknown): number | null {
+  if (value == null || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function sanitizeVehicleDetails(raw: unknown): VehicleDetails | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const yearNum = finiteOrNull(o.year);
+  const year = yearNum != null && yearNum >= 1900 && yearNum <= 2100 ? Math.round(yearNum) : null;
+  const vehicleClass = VEHICLE_CLASSES.has(String(o.vehicleClass || '')) ? String(o.vehicleClass) : 'suv';
+  const depreciationPattern = DEPRECIATION_PATTERNS.has(String(o.depreciationPattern || ''))
+    ? String(o.depreciationPattern)
+    : 'class_default';
+  const linkedLoanIds = Array.isArray(o.linkedLoanIds)
+    ? o.linkedLoanIds.map((id) => clipText(id, 80)).filter(Boolean).slice(0, 20)
+    : [];
+  const overrides = Array.isArray(o.overrides) ? o.overrides.slice(0, 120) : [];
+  const valueHistory = Array.isArray(o.valueHistory) ? o.valueHistory.slice(0, 240) : [];
+  return {
+    make: clipText(o.make, 80),
+    model: clipText(o.model, 80),
+    trim: clipText(o.trim, 80),
+    year,
+    vehicleClass,
+    depreciationPattern,
+    customRatePct: finiteOrNull(o.customRatePct),
+    mileage: finiteOrNull(o.mileage),
+    purchasePrice: finiteOrNull(o.purchasePrice),
+    purchaseDate: clipText(o.purchaseDate, 32) || null,
+    linkedLoanIds,
+    overrides,
+    valueHistory,
+    valueAsOf: clipText(o.valueAsOf, 32),
+  };
+}
+
+function parseExternalObject(raw: unknown): Record<string, unknown> {
+  if (raw == null || raw === '') return {};
   try {
     const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (!parsed || typeof parsed !== 'object') return { bankDetails: null };
-    const obj = parsed as Record<string, unknown>;
-    return { bankDetails: sanitizeBankDetails(obj.bankDetails ?? obj) };
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return { ...(parsed as Record<string, unknown>) };
   } catch {
-    return { bankDetails: null };
+    return {};
   }
+}
+
+function parseExternalData(raw: unknown): { bankDetails: BankDetails | null; vehicleDetails: VehicleDetails | null } {
+  const obj = parseExternalObject(raw);
+  if (!Object.keys(obj).length) return { bankDetails: null, vehicleDetails: null };
+  const bankSource = Object.prototype.hasOwnProperty.call(obj, 'bankDetails')
+    ? obj.bankDetails
+    : Object.prototype.hasOwnProperty.call(obj, 'vehicleDetails')
+      ? null
+      : obj;
+  return {
+    bankDetails: sanitizeBankDetails(bankSource),
+    vehicleDetails: sanitizeVehicleDetails(obj.vehicleDetails),
+  };
+}
+
+function stringifyExternalData(obj: Record<string, unknown>): string | null {
+  return Object.keys(obj).length ? JSON.stringify(obj) : null;
 }
 
 async function resolveAccountsUserId(req: Request, _requested: unknown): Promise<number> {
@@ -149,7 +228,7 @@ async function resolveAccountsUserId(req: Request, _requested: unknown): Promise
 function mapAccount(row: Row) {
   const bankExternal = row.externalId != null ? String(row.externalId) : '';
   const bankMatch = /^bank:(\d+)$/i.exec(bankExternal);
-  const { bankDetails } = parseExternalData(row.externalData);
+  const { bankDetails, vehicleDetails } = parseExternalData(row.externalData);
   return {
     id: row.id != null ? String(row.id).replace(/[{}]/g, '').trim().toLowerCase() : '',
     userId: Number(row.userId) || 0,
@@ -167,6 +246,7 @@ function mapAccount(row: Row) {
     status: row.status != null ? String(row.status) : 'active',
     createdAt: null as string | null,
     bankDetails,
+    vehicleDetails,
   };
 }
 
@@ -455,7 +535,11 @@ export function registerBanksAccountsRoutes(app: Express) {
       const bankId = Number(body.bankId) > 0 ? Number(body.bankId) : null;
       const externalId = bankId ? `bank:${bankId}` : null;
       const bankDetails = sanitizeBankDetails(body.bankDetails);
-      const externalData = bankDetails ? JSON.stringify({ bankDetails }) : null;
+      const vehicleDetails = sanitizeVehicleDetails(body.vehicleDetails);
+      const externalObj: Record<string, unknown> = {};
+      if (bankDetails) externalObj.bankDetails = bankDetails;
+      if (vehicleDetails) externalObj.vehicleDetails = vehicleDetails;
+      const externalData = stringifyExternalData(externalObj);
       const inserted = await pool
         .request()
         .input('userId', sql.Int, userId)
@@ -565,8 +649,9 @@ export function registerBanksAccountsRoutes(app: Express) {
         reqDb.input('status', sql.NVarChar, String(body.status));
         sets.push('status = @status');
       }
-      if (Object.prototype.hasOwnProperty.call(body, 'bankDetails')) {
-        const bankDetails = sanitizeBankDetails(body.bankDetails);
+      const patchBankDetails = Object.prototype.hasOwnProperty.call(body, 'bankDetails');
+      const patchVehicleDetails = Object.prototype.hasOwnProperty.call(body, 'vehicleDetails');
+      if (patchBankDetails || patchVehicleDetails) {
         let existing: Record<string, unknown> = {};
         try {
           const cur = await pool
@@ -574,20 +659,30 @@ export function registerBanksAccountsRoutes(app: Express) {
             .input('id', sql.UniqueIdentifier, accountId)
             .input('userId', sql.Int, userId)
             .query(`SELECT externalData FROM dbo.Accounts WHERE id = @id AND userId = @userId`);
-          const raw = cur.recordset?.[0]?.externalData;
-          if (raw) {
-            const parsed = typeof raw === 'string' ? JSON.parse(String(raw)) : raw;
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              existing = { ...(parsed as Record<string, unknown>) };
-            }
+          existing = parseExternalObject(cur.recordset?.[0]?.externalData);
+          // Legacy rows stored bank details at the root of externalData.
+          if (
+            !Object.prototype.hasOwnProperty.call(existing, 'bankDetails') &&
+            !Object.prototype.hasOwnProperty.call(existing, 'vehicleDetails') &&
+            Object.keys(existing).length
+          ) {
+            const legacyBank = sanitizeBankDetails(existing);
+            existing = legacyBank ? { bankDetails: legacyBank } : {};
           }
         } catch {
           existing = {};
         }
-        if (bankDetails == null) delete existing.bankDetails;
-        else existing.bankDetails = bankDetails;
-        const externalPayload = Object.keys(existing).length ? JSON.stringify(existing) : null;
-        reqDb.input('externalData', sql.NVarChar(sql.MAX), externalPayload);
+        if (patchBankDetails) {
+          const bankDetails = sanitizeBankDetails(body.bankDetails);
+          if (bankDetails == null) delete existing.bankDetails;
+          else existing.bankDetails = bankDetails;
+        }
+        if (patchVehicleDetails) {
+          const vehicleDetails = sanitizeVehicleDetails(body.vehicleDetails);
+          if (vehicleDetails == null) delete existing.vehicleDetails;
+          else existing.vehicleDetails = vehicleDetails;
+        }
+        reqDb.input('externalData', sql.NVarChar(sql.MAX), stringifyExternalData(existing));
         sets.push('externalData = @externalData');
       }
       if (sets.length === 0) {
