@@ -334,8 +334,9 @@ export async function loadVehicleDetailsByUser(
       v.purchaseDate, v.purchaseDateText, v.depreciationPattern, v.customRatePct, v.mileage, v.valueAsOf,
       d.linkedLoanIds, d.overrides, d.valueHistory
     FROM dbo.Vehicles v
+    INNER JOIN dbo.Accounts a ON a.id = v.accountId
     LEFT JOIN dbo.VehicleDetails d ON d.vehicleId = v.id
-    WHERE v.userId = @userId
+    WHERE a.userId = @userId
   `);
   const map = new Map<string, VehicleDetails>();
   for (const row of (result.recordset || []) as Row[]) {
@@ -437,45 +438,48 @@ export async function deleteVehicleForAccount(
     .query(`DELETE FROM dbo.Vehicles WHERE accountId = @accountId AND userId = @userId`);
 }
 
-export function registerVehicleRoutes(app: Express) {
-  app.get('/api/vehicles', async (req: Request, res: Response) => {
-    try {
-      const sessionUser = await getSessionUser(req);
-      const userId = sessionUser ? profileUserIdOf(sessionUser) : 0;
-      if (!Number.isFinite(userId) || userId <= 0) {
-        return res.status(401).json({ ok: false, message: 'Sign in required.' });
-      }
-      const pool = await getPool();
-      await ensureVehicleTables(pool);
-      const result = await pool.request().input('userId', sql.Int, userId).query(`
-        SELECT
-          CONVERT(varchar(36), v.id) AS id,
-          CONVERT(varchar(36), v.accountId) AS accountId,
-          v.userId, a.name, a.currencyCode, a.currentBalance, a.externalUrl, a.status,
-          v.make, v.model, v.trim, v.year, v.vehicleClass, v.purchasePrice, v.purchaseDate,
-          v.purchaseDateText, v.depreciationPattern, v.customRatePct, v.mileage, v.valueAsOf,
-          d.linkedLoanIds, d.overrides, d.valueHistory
-        FROM dbo.Vehicles v
-        INNER JOIN dbo.Accounts a ON a.id = v.accountId
-        LEFT JOIN dbo.VehicleDetails d ON d.vehicleId = v.id
-        WHERE v.userId = @userId
-        ORDER BY a.name ASC
-      `);
-      const vehicles = ((result.recordset || []) as Row[]).map((row) => ({
-        id: accountIdOf(row.id),
-        accountId: accountIdOf(row.accountId),
-        userId: Number(row.userId) || 0,
-        name: String(row.name || ''),
-        currency: String(row.currencyCode || 'INR'),
-        currentValue: Number(row.currentBalance) || 0,
-        externalUrl: row.externalUrl != null ? String(row.externalUrl) : '',
-        status: row.status != null ? String(row.status) : 'active',
-        ...mapVehicleRow(row),
-      }));
-      return res.json({ ok: true, vehicles });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to load vehicles.';
-      return res.status(500).json({ ok: false, message });
+async function sendVehiclesForSession(req: Request, res: Response) {
+  try {
+    const sessionUser = await getSessionUser(req);
+    const userId = sessionUser ? profileUserIdOf(sessionUser) : 0;
+    if (!Number.isFinite(userId) || userId <= 0) {
+      return res.status(401).json({ ok: false, message: 'Sign in required.' });
     }
-  });
+    const pool = await getPool();
+    await ensureVehicleTables(pool);
+    const result = await pool.request().input('userId', sql.Int, userId).query(`
+      SELECT
+        CONVERT(varchar(36), v.id) AS id,
+        CONVERT(varchar(36), v.accountId) AS accountId,
+        a.userId, a.name, a.currencyCode, a.currentBalance, a.externalUrl, a.status,
+        v.make, v.model, v.trim, v.year, v.vehicleClass, v.purchasePrice, v.purchaseDate,
+        v.purchaseDateText, v.depreciationPattern, v.customRatePct, v.mileage, v.valueAsOf,
+        d.linkedLoanIds, d.overrides, d.valueHistory
+      FROM dbo.Vehicles v
+      INNER JOIN dbo.Accounts a ON a.id = v.accountId
+      LEFT JOIN dbo.VehicleDetails d ON d.vehicleId = v.id
+      WHERE a.userId = @userId
+      ORDER BY a.name ASC
+    `);
+    const vehicles = ((result.recordset || []) as Row[]).map((row) => ({
+      id: accountIdOf(row.id),
+      accountId: accountIdOf(row.accountId),
+      userId: Number(row.userId) || 0,
+      name: String(row.name || ''),
+      currency: String(row.currencyCode || 'INR'),
+      currentValue: Number(row.currentBalance) || 0,
+      externalUrl: row.externalUrl != null ? String(row.externalUrl) : '',
+      status: row.status != null ? String(row.status) : 'active',
+      ...mapVehicleRow(row),
+    }));
+    return res.json({ ok: true, vehicles });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to load vehicles.';
+    return res.status(500).json({ ok: false, message });
+  }
+}
+
+export function registerVehicleRoutes(app: Express) {
+  app.get('/api/vehicles', sendVehiclesForSession);
+  app.get('/api/finance/vehicles', sendVehiclesForSession);
 }

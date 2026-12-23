@@ -247,6 +247,11 @@ function mapAccount(row: Row, vehicleDetails: VehicleDetails | null = null) {
     vehicleDetails: resolvedVehicle,
     purchasePrice: resolvedVehicle?.purchasePrice ?? (row.purchasePrice == null ? null : round3(Number(row.purchasePrice) || 0)),
     purchaseDate: resolvedVehicle?.purchaseDate ? String(resolvedVehicle.purchaseDate).slice(0, 10) : formatSqlDate(row.purchaseDate),
+    year: resolvedVehicle?.year ?? null,
+    vehicleClass: resolvedVehicle?.vehicleClass ?? null,
+    mileage: resolvedVehicle?.mileage ?? null,
+    make: resolvedVehicle?.make ?? null,
+    model: resolvedVehicle?.model ?? null,
   };
 }
 
@@ -505,22 +510,46 @@ export function registerBanksAccountsRoutes(app: Express) {
       await ensureAccountsTable(pool);
       await ensureVehicleTables(pool);
       const result = await pool.request().input('userId', sql.Int, userId).query(`
-        SELECT id, userId, name, [type], accountCategory, currencyCode, initialBalance, creditLimit,
-               currentBalance, defaultPaymentType, externalUrl, logoIcon, externalId, status, externalData,
-               purchasePrice, purchaseDate
-        FROM dbo.Accounts
-        WHERE userId = @userId
-        ORDER BY name ASC
+        SELECT a.id, a.userId, a.name, a.[type], a.accountCategory, a.currencyCode, a.initialBalance, a.creditLimit,
+               a.currentBalance, a.defaultPaymentType, a.externalUrl, a.logoIcon, a.externalId, a.status, a.externalData,
+               a.purchasePrice, a.purchaseDate,
+               v.make, v.model, v.trim, v.year, v.vehicleClass, v.purchasePrice AS vehiclePurchasePrice,
+               v.purchaseDate AS vehiclePurchaseDate, v.purchaseDateText, v.depreciationPattern, v.customRatePct,
+               v.mileage, v.valueAsOf, d.linkedLoanIds, d.overrides, d.valueHistory
+        FROM dbo.Accounts a
+        LEFT JOIN dbo.Vehicles v ON v.accountId = a.id
+        LEFT JOIN dbo.VehicleDetails d ON d.vehicleId = v.id
+        WHERE a.userId = @userId
+        ORDER BY a.name ASC
       `);
       const vehicleMap = await loadVehicleDetailsByUser(pool, userId);
       return res.json({
         ok: true,
         accounts: (result.recordset || []).map((row) => {
-          const accountId = String((row as Row).id || '')
+          const record = row as Row;
+          const accountId = String(record.id || '')
             .replace(/[{}]/g, '')
             .trim()
             .toLowerCase();
-          return mapAccount(row as Row, vehicleMap.get(accountId) || null);
+          const joined = record.vehicleClass != null || record.make != null || record.year != null || record.mileage != null
+            ? sanitizeVehicleDetails({
+                make: record.make,
+                model: record.model,
+                trim: record.trim,
+                year: record.year,
+                vehicleClass: record.vehicleClass,
+                depreciationPattern: record.depreciationPattern,
+                customRatePct: record.customRatePct,
+                mileage: record.mileage,
+                purchasePrice: record.vehiclePurchasePrice ?? record.purchasePrice,
+                purchaseDate: record.purchaseDateText || record.vehiclePurchaseDate || record.purchaseDate,
+                linkedLoanIds: record.linkedLoanIds,
+                overrides: record.overrides,
+                valueHistory: record.valueHistory,
+                valueAsOf: record.valueAsOf,
+              })
+            : null;
+          return mapAccount(record, vehicleMap.get(accountId) || joined);
         }),
       });
     } catch (error) {
