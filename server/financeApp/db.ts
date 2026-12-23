@@ -107,6 +107,16 @@ export async function ensureAuthTables(pool: sql.ConnectionPool): Promise<void> 
     END
   `);
 
+  // Profile photos can be stored as compressed data URLs
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL
+       AND COL_LENGTH(N'dbo.Users', N'avatar') IS NOT NULL
+       AND COL_LENGTH(N'dbo.Users', N'avatar') <> -1
+    BEGIN
+      ALTER TABLE dbo.Users ALTER COLUMN avatar NVARCHAR(MAX) NULL;
+    END
+  `);
+
   await pool.request().query(`
     IF OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL
        AND COL_LENGTH(N'dbo.Users', N'createdByUserId') IS NOT NULL

@@ -1207,6 +1207,43 @@ export function registerAuthRoutes(app: Express) {
     }
   });
 
+  app.put('/api/auth/avatar', requireAuth, async (req, res) => {
+    const raw = req.body?.avatarUrl;
+    const avatarUrl = raw == null ? '' : String(raw).trim();
+    if (avatarUrl) {
+      const isHttps = /^https:\/\//i.test(avatarUrl);
+      const isImageData = /^data:image\/(jpeg|jpg|png|webp);base64,/i.test(avatarUrl);
+      if (!isHttps && !isImageData) {
+        return res.status(400).json({ ok: false, message: 'Choose a JPEG, PNG, or WebP photo.' });
+      }
+      if (avatarUrl.length > 800_000) {
+        return res.status(400).json({ ok: false, message: 'Photo is too large. Choose a smaller image.' });
+      }
+    }
+    try {
+      const authUser = (req as Request & { authUser?: AuthUser }).authUser!;
+      const pool = await getPool();
+      await ensureAuthTables(pool);
+      await pool
+        .request()
+        .input('id', sql.Int, authUser.id)
+        .input('avatar', sql.NVarChar(sql.MAX), avatarUrl || null)
+        .query(`UPDATE dbo.Users SET avatar = @avatar WHERE id = @id`);
+      const refreshed = await findUserById(pool, authUser.id);
+      if (!refreshed) {
+        return res.status(404).json({ ok: false, message: 'Account not found.' });
+      }
+      return res.json({
+        ok: true,
+        message: avatarUrl ? 'Profile photo updated.' : 'Profile photo removed.',
+        user: mapUser(refreshed),
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to save profile photo.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
   app.post('/api/auth/set-mobile', requireAuth, async (req, res) => {
     const mobile = normalizeMobile(req.body?.mobile ?? req.body?.phone);
     if (!mobile) {
