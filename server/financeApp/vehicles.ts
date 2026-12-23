@@ -220,8 +220,57 @@ export async function migrateLegacyVehicleAccounts(pool: sql.ConnectionPool): Pr
     }
     if (!details) continue;
     await upsertVehicleForAccount(pool, userId, accountId, details);
-    await stripVehicleDataFromAccount(pool, accountId, userId);
+    await persistVehicleDetailsOnAccount(pool, accountId, userId, details);
   }
+
+  await backfillAccountVehicleDetails(pool);
+}
+
+async function readAccountExternalObject(
+  pool: sql.ConnectionPool,
+  accountId: string,
+  userId: number
+): Promise<Record<string, unknown>> {
+  const current = await pool
+    .request()
+    .input('id', sql.UniqueIdentifier, accountId)
+    .input('userId', sql.Int, userId)
+    .query(`SELECT externalData FROM dbo.Accounts WHERE id = @id AND userId = @userId`);
+  try {
+    const raw = current.recordset?.[0]?.externalData;
+    const parsed = raw ? JSON.parse(String(raw)) : null;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { ...(parsed as Record<string, unknown>) };
+    }
+  } catch {
+    /* keep empty */
+  }
+  return {};
+}
+
+/** Keep a copy on the account row so older APIs that only read externalData still return extras. */
+export async function persistVehicleDetailsOnAccount(
+  pool: sql.ConnectionPool,
+  accountId: string,
+  userId: number,
+  details: VehicleDetails
+): Promise<void> {
+  const existing = await readAccountExternalObject(pool, accountId, userId);
+  existing.vehicleDetails = details;
+  await pool
+    .request()
+    .input('id', sql.UniqueIdentifier, accountId)
+    .input('userId', sql.Int, userId)
+    .input('externalData', sql.NVarChar(sql.MAX), JSON.stringify(existing))
+    .input('purchasePrice', sql.Decimal(18, 3), details.purchasePrice)
+    .input('purchaseDate', sql.Date, sqlDateOrNull(details.purchaseDate))
+    .query(`
+      UPDATE dbo.Accounts
+      SET externalData = @externalData,
+          purchasePrice = @purchasePrice,
+          purchaseDate = @purchaseDate
+      WHERE id = @id AND userId = @userId
+    `);
 }
 
 export async function stripVehicleDataFromAccount(
@@ -229,23 +278,9 @@ export async function stripVehicleDataFromAccount(
   accountId: string,
   userId: number
 ): Promise<void> {
-  const current = await pool
-    .request()
-    .input('id', sql.UniqueIdentifier, accountId)
-    .input('userId', sql.Int, userId)
-    .query(`SELECT externalData FROM dbo.Accounts WHERE id = @id AND userId = @userId`);
-  let nextExternal: string | null = null;
-  try {
-    const raw = current.recordset?.[0]?.externalData;
-    const parsed = raw ? JSON.parse(String(raw)) : null;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const obj = { ...(parsed as Record<string, unknown>) };
-      delete obj.vehicleDetails;
-      nextExternal = Object.keys(obj).length ? JSON.stringify(obj) : null;
-    }
-  } catch {
-    nextExternal = null;
-  }
+  const existing = await readAccountExternalObject(pool, accountId, userId);
+  delete existing.vehicleDetails;
+  const nextExternal = Object.keys(existing).length ? JSON.stringify(existing) : null;
 
   await pool
     .request()
@@ -259,6 +294,34 @@ export async function stripVehicleDataFromAccount(
           purchaseDate = NULL
       WHERE id = @id AND userId = @userId
     `);
+}
+
+export async function backfillAccountVehicleDetails(pool: sql.ConnectionPool): Promise<void> {
+  const result = await pool.request().query(`
+    SELECT
+      v.accountId, v.userId, v.make, v.model, v.trim, v.year, v.vehicleClass, v.purchasePrice,
+      v.purchaseDate, v.purchaseDateText, v.depreciationPattern, v.customRatePct, v.mileage, v.valueAsOf,
+      d.linkedLoanIds, d.overrides, d.valueHistory, a.externalData
+    FROM dbo.Vehicles v
+    INNER JOIN dbo.Accounts a ON a.id = v.accountId
+    LEFT JOIN dbo.VehicleDetails d ON d.vehicleId = v.id
+  `);
+
+  for (const row of (result.recordset || []) as Row[]) {
+    const accountId = accountIdOf(row.accountId);
+    const userId = Number(row.userId);
+    if (!accountId || !Number.isFinite(userId) || userId <= 0) continue;
+    const details = mapVehicleRow(row);
+    let hasCopy = false;
+    try {
+      const parsed = row.externalData ? JSON.parse(String(row.externalData)) : null;
+      hasCopy = Boolean(parsed && typeof parsed === 'object' && parsed.vehicleDetails);
+    } catch {
+      hasCopy = false;
+    }
+    if (hasCopy) continue;
+    await persistVehicleDetailsOnAccount(pool, accountId, userId, details);
+  }
 }
 
 export async function loadVehicleDetailsByUser(

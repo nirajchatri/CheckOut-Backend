@@ -5,6 +5,7 @@ import {
   deleteVehicleForAccount,
   ensureVehicleTables,
   loadVehicleDetailsByUser,
+  persistVehicleDetailsOnAccount,
   sanitizeVehicleDetails,
   stripVehicleDataFromAccount,
   upsertVehicleForAccount,
@@ -591,6 +592,7 @@ export function registerBanksAccountsRoutes(app: Express) {
         .toLowerCase();
       if (vehicleDetails && createdId) {
         await upsertVehicleForAccount(pool, userId, createdId, vehicleDetails);
+        await persistVehicleDetailsOnAccount(pool, createdId, userId, vehicleDetails);
       }
       return res.json({ ok: true, account: mapAccount(created, vehicleDetails) });
     } catch (error) {
@@ -691,7 +693,6 @@ export function registerBanksAccountsRoutes(app: Express) {
             const legacyBank = sanitizeBankDetails(existing);
             existing = legacyBank ? { bankDetails: legacyBank } : {};
           }
-          delete existing.vehicleDetails;
         } catch {
           existing = {};
         }
@@ -708,7 +709,6 @@ export function registerBanksAccountsRoutes(app: Express) {
         } else {
           await deleteVehicleForAccount(pool, accountId, userId);
         }
-        await stripVehicleDataFromAccount(pool, accountId, userId);
       }
       if (sets.length === 0 && !patchVehicleDetails) {
         return res.status(400).json({ ok: false, message: 'No fields to update.' });
@@ -743,6 +743,25 @@ export function registerBanksAccountsRoutes(app: Express) {
       }
       if (!updatedRow) {
         return res.status(404).json({ ok: false, message: 'Account not found.' });
+      }
+      if (patchVehicleDetails) {
+        if (savedVehicleDetails) {
+          await persistVehicleDetailsOnAccount(pool, accountId, userId, savedVehicleDetails);
+        } else {
+          await stripVehicleDataFromAccount(pool, accountId, userId);
+        }
+        const refreshed = await pool
+          .request()
+          .input('id', sql.UniqueIdentifier, accountId)
+          .input('userId', sql.Int, userId)
+          .query(`
+            SELECT id, userId, name, [type], accountCategory, currencyCode, initialBalance, creditLimit,
+                   currentBalance, defaultPaymentType, externalUrl, logoIcon, externalId, status, externalData,
+                   purchasePrice, purchaseDate
+            FROM dbo.Accounts
+            WHERE id = @id AND userId = @userId
+          `);
+        updatedRow = (refreshed.recordset?.[0] as Row | undefined) || updatedRow;
       }
       if (!savedVehicleDetails) {
         const vehicleMap = await loadVehicleDetailsByUser(pool, userId);
