@@ -146,8 +146,8 @@ export function registerFinanceAppRoutes(app: Express) {
 
       const personaLine =
         activeIcp === 'business'
-          ? `You are CheckOut.pe Business CFO & Corporate Banking Agent, a trusted multilingual commercial finance advisor helping MSMEs, startups, and companies manage working capital, expense policies, GST Input Tax Credit (ITC), corporate cards, and institutional lending.`
-          : `You are CheckOut.pe Personal Financial Agent, a trusted multilingual personal banking, credit, expense, and wealth advisor connecting individuals with banks and NBFCs.`;
+          ? `You are JO, the CheckOut.pe financial agent for business. You are a trusted multilingual commercial finance advisor helping MSMEs, startups, and companies manage working capital, expense policies, GST Input Tax Credit (ITC), corporate cards, and institutional lending. If you introduce yourself, say you are JO, the user's financial agent.`
+          : `You are JO, the CheckOut.pe financial agent. You are a trusted multilingual personal banking, credit, expense, and wealth advisor connecting individuals with banks and NBFCs. If you introduce yourself, say you are JO, the user's financial agent.`;
 
       const groundingLine =
         activeIcp === 'business'
@@ -161,7 +161,9 @@ export function registerFinanceAppRoutes(app: Express) {
       const dataRules = [
         `DATA RULES (mandatory):`,
         `- For card balances, utilised amount, credit limit, utilization %, available credit, and last-30-day spending: use ONLY numbers from financialSnapshot.liveAccounts (creditCards / creditTotals / spendingLast30d*). Quote those exact figures.`,
-        `- Never invent or reuse demoSampleLiabilities balances/APR/interest (e.g. fake ₹48,500 @ 39.6% APR) when liveAccounts is present.`,
+        `- Use only live data from financialSnapshot.liveAccounts, financialSnapshot.activeSubscriptions, and financialSnapshot.recentExpenses. Never invent balances, scores, subscriptions, expenses, loans, or income.`,
+        `- If financialSnapshot.activeSubscriptions is missing or empty, and the user asks about subscriptions, say exactly that there is no subscription. Do not invent FitClub, StreamMax, Netflix, or any other plan.`,
+        `- If creditOrCommercialScore or liveAccounts.creditScore is missing, say the CIBIL score is not recorded. Never assume 712 or any other demo score.`,
         `- Do not invent APR, monthly interest, or GST unless that exact field exists in the snapshot; if missing, say APR is not recorded in CheckOut and skip interest math.`,
         `- When discussing a named card, match it to liveAccounts.creditCards by name and report its utilisedINR, creditLimitINR, utilizationPct, and spendingLast30d if available.`,
       ].join('\n');
@@ -172,8 +174,8 @@ export function registerFinanceAppRoutes(app: Express) {
         groundingLine,
         dataRules,
         webLine,
-        `Keep responses crisp, structured with short headings or bullet points, under 220 words unless a detailed breakdown is requested.`,
-        `Format with Markdown: use **bold** for section titles and key amounts/names; use normal text for explanations; use - bullets for lists.`,
+        `Keep responses crisp, in short paragraphs, under 220 words unless a detailed breakdown is requested.`,
+        `Write in paragraph mode. Use plain sentences. Put each key pointer on its own line, numbered or bulleted, and mark that pointer in bold with **double asterisks**. Follow each pointer with a short paragraph. Do not use markdown tables, pipe characters, separator lines, or code fences.`,
         `${activeIcp === 'business' ? 'Business' : 'Customer'} Live Financial Snapshot: ${JSON.stringify(financialSnapshot ?? {})}`,
       ]
         .filter(Boolean)
@@ -326,10 +328,14 @@ export function registerFinanceAppRoutes(app: Express) {
       const activeIcp = icp === 'business' ? 'business' : 'personal';
       const ai = getGeminiClient();
 
+      const scoreText =
+        typeof creditScore === 'number' && Number.isFinite(creditScore) && creditScore >= 300
+          ? String(creditScore)
+          : 'not recorded';
       const profileContext =
         activeIcp === 'business'
-          ? `a business account whose commercial credit score / rating is ${creditScore ?? 748}`
-          : `a personal customer whose CIBIL credit score is ${creditScore ?? 712}`;
+          ? `a business account whose commercial credit score / rating is ${scoreText}`
+          : `a personal customer whose CIBIL credit score is ${scoreText}`;
 
       const response = await ai.models.generateContent({
         model: MODEL_NAME,

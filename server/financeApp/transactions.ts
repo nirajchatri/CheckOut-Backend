@@ -847,7 +847,7 @@ export function registerTransactionRoutes(app: Express) {
       const user = authUser(req);
       const pool = await getPool();
       await pairUnpairedAccountTransfers(pool, user.id);
-      const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 2000);
+      const limit = Math.min(Math.max(Number(req.query.limit) || 50, 1), 10000);
       const accountId = asGuid(req.query.accountId);
       const request = pool
         .request()

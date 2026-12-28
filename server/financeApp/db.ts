@@ -60,6 +60,10 @@ let poolPromise: Promise<sql.ConnectionPool> | null = null;
 export async function getPool(): Promise<sql.ConnectionPool> {
   if (!poolPromise) {
     const pool = new sql.ConnectionPool(getSqlConfig());
+    pool.on('error', (error) => {
+      console.error('[checkout-sql] pool error', error);
+      poolPromise = null;
+    });
     poolPromise = pool.connect().catch((error) => {
       poolPromise = null;
       throw error;

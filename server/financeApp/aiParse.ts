@@ -186,7 +186,7 @@ function buildCibilSystemPrompt(customInstructions: string): string {
     'Extract the credit score and every meaningful record from the report.',
     'Return ONLY valid JSON with this shape:',
     JSON.stringify({
-      score: 712,
+      score: '<integer from the report>',
       reportDate: 'YYYY-MM-DD or null',
       synopsis: '1-2 sentence summary of the bureau position',
       analytics: {

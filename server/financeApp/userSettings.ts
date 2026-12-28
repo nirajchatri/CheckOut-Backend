@@ -341,6 +341,89 @@ function sanitizeLinkedBankIncoming(raw: unknown): LinkedBankPrefs {
   return extractLinkedBankPrefs({ linkedBank: body, ...body });
 }
 
+export type PivotSavedView = {
+  id: string;
+  name: string;
+  rowDim: string;
+  colDim: string;
+  measure: string;
+  heatmap: boolean;
+  pctChange: boolean;
+  period: { grain: string; start: string; end: string; label: string } | null;
+  categoryIds: string[];
+  payeeKeys: string[];
+  accountIds: string[];
+};
+
+export type PivotPrefs = {
+  heatmap: boolean;
+  pctChange: boolean;
+  views: PivotSavedView[];
+  current: Omit<PivotSavedView, 'id' | 'name'> | null;
+};
+
+const PIVOT_ROW = new Set(['category', 'subcategory', 'payee', 'tag']);
+const PIVOT_COL = new Set(['years', 'quarters', 'months', 'weeks']);
+const PIVOT_MEASURE = new Set(['expenses', 'income']);
+
+function asIso(raw: unknown): string {
+  const d = new Date(String(raw || ''));
+  return Number.isFinite(d.getTime()) ? d.toISOString() : '';
+}
+
+function sanitizePivotView(raw: unknown, named: boolean): PivotSavedView | Omit<PivotSavedView, 'id' | 'name'> | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const row = raw as Record<string, unknown>;
+  const periodRaw = row.period && typeof row.period === 'object' ? (row.period as Record<string, unknown>) : null;
+  const start = periodRaw ? asIso(periodRaw.start) : '';
+  const end = periodRaw ? asIso(periodRaw.end) : '';
+  const base = {
+    rowDim: PIVOT_ROW.has(String(row.rowDim)) ? String(row.rowDim) : 'category',
+    colDim: PIVOT_COL.has(String(row.colDim)) ? String(row.colDim) : 'months',
+    measure: PIVOT_MEASURE.has(String(row.measure)) ? String(row.measure) : 'expenses',
+    heatmap: asBool(row.heatmap, false),
+    pctChange: asBool(row.pctChange, true),
+    period:
+      start && end
+        ? {
+            grain: String(periodRaw?.grain || 'year'),
+            start,
+            end,
+            label: String(periodRaw?.label || '').slice(0, 80) || 'Period',
+          }
+        : null,
+    categoryIds: asStringIds(row.categoryIds),
+    payeeKeys: asStringIds(row.payeeKeys),
+    accountIds: asStringIds(row.accountIds),
+  };
+  if (!named) return base;
+  const id = String(row.id || '').trim().slice(0, 80);
+  const name = String(row.name || '').trim().slice(0, 80);
+  if (!id || !name) return null;
+  return { id, name, ...base };
+}
+
+export function extractPivotPrefs(all: Record<string, unknown>): PivotPrefs {
+  const raw = all.pivot && typeof all.pivot === 'object' ? (all.pivot as Record<string, unknown>) : {};
+  const views = Array.isArray(raw.views)
+    ? raw.views.map((v) => sanitizePivotView(v, true)).filter((v): v is PivotSavedView => !!v && 'id' in v).slice(0, 40)
+    : [];
+  return {
+    heatmap: asBool(raw.heatmap, false),
+    pctChange: asBool(raw.pctChange, true),
+    views,
+    current: (sanitizePivotView(raw.current, false) as PivotPrefs['current']) || null,
+  };
+}
+
+function mergePivotPrefs(all: Record<string, unknown>, prefs: PivotPrefs): Record<string, unknown> {
+  return { ...all, pivot: prefs };
+}
+
+function sanitizePivotIncoming(raw: unknown): PivotPrefs {
+  return extractPivotPrefs({ pivot: raw && typeof raw === 'object' ? raw : {} });
+}
+
 export function registerUserSettingsRoutes(app: Express) {
   app.get('/api/user-settings/transactions-budget', requireAuth, async (req, res) => {
     try {
@@ -425,6 +508,35 @@ export function registerUserSettingsRoutes(app: Express) {
       return res.json({ ok: true, prefs: extractLinkedBankPrefs(next) });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to save linked bank.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.get('/api/user-settings/pivot', requireAuth, async (req, res) => {
+    try {
+      const user = authUser(req);
+      const pool = await getPool();
+      await ensureUserSettingsTable(pool);
+      const all = await loadSettingsJson(pool, user.id);
+      return res.json({ ok: true, prefs: extractPivotPrefs(all) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load pivot settings.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.put('/api/user-settings/pivot', requireAuth, async (req, res) => {
+    try {
+      const user = authUser(req);
+      const prefs = sanitizePivotIncoming(req.body?.prefs ?? req.body);
+      const pool = await getPool();
+      await ensureUserSettingsTable(pool);
+      const all = await loadSettingsJson(pool, user.id);
+      const next = mergePivotPrefs(all, prefs);
+      await saveSettingsJson(pool, user.id, next);
+      return res.json({ ok: true, prefs: extractPivotPrefs(next) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to save pivot settings.';
       return res.status(500).json({ ok: false, message });
     }
   });
