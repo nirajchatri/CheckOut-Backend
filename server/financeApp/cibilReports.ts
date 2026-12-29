@@ -46,6 +46,7 @@ export type CibilReportDto = {
   records: CibilReportRecordDto[];
   analytics: CibilAnalyticsDto;
   rawTextPreview?: string;
+  bureauName?: string;
 };
 
 function noStore(res: Response) {
@@ -169,6 +170,8 @@ export function sanitizeCibilReport(raw: unknown): CibilReportDto | null {
     .slice(0, MAX_RECORDS);
   const score = scoreOf(o.score ?? asObj(o.analytics)?.score);
   const analytics = sanitizeAnalytics(o.analytics, score);
+  const bureauName = str(o.bureauName, 80) || analytics.scoreName || 'CIBIL TransUnion';
+  analytics.scoreName = bureauName;
   const report: CibilReportDto = {
     id: str(o.id, 80) || `cibil-${Date.now()}`,
     fileName,
@@ -177,6 +180,7 @@ export function sanitizeCibilReport(raw: unknown): CibilReportDto | null {
     score: analytics.score || score,
     records,
     analytics,
+    bureauName,
   };
   const preview = str(o.rawTextPreview, 2000);
   if (preview) report.rawTextPreview = preview;
@@ -211,6 +215,9 @@ export async function ensureCibilSchema(pool: sql.ConnectionPool): Promise<void>
       CREATE INDEX IX_CibilReports_user ON dbo.CibilReports(userId, uploadedAt DESC);
       CREATE UNIQUE INDEX UX_CibilReports_user_frontend ON dbo.CibilReports(userId, frontendId);
     END
+
+    IF COL_LENGTH(N'dbo.CibilReports', N'bureauName') IS NULL
+      ALTER TABLE dbo.CibilReports ADD bureauName NVARCHAR(80) NULL;
 
     IF OBJECT_ID(N'dbo.CibilReportRecords', N'U') IS NULL
     BEGIN
@@ -288,6 +295,9 @@ function mapReport(
     analytics,
   };
   if (row.rawTextPreview) report.rawTextPreview = String(row.rawTextPreview);
+  const bureauName = String(row.bureauName || analytics.scoreName || 'CIBIL TransUnion').trim();
+  report.bureauName = bureauName;
+  report.analytics = { ...analytics, scoreName: bureauName || analytics.scoreName };
   return report;
 }
 
@@ -295,12 +305,22 @@ async function loadReportsForUser(
   pool: sql.ConnectionPool,
   userId: number
 ): Promise<CibilReportDto[]> {
-  const reports = await pool.request().input('userId', sql.Int, userId).query(`
-    SELECT id, frontendId, fileName, uploadedAt, sizeLabel, score, analyticsJson, rawTextPreview
-    FROM dbo.CibilReports
-    WHERE userId = @userId
-    ORDER BY uploadedAt DESC, updatedAt DESC
-  `);
+  let reports;
+  try {
+    reports = await pool.request().input('userId', sql.Int, userId).query(`
+      SELECT id, frontendId, fileName, uploadedAt, sizeLabel, score, analyticsJson, rawTextPreview, bureauName
+      FROM dbo.CibilReports
+      WHERE userId = @userId
+      ORDER BY uploadedAt DESC, updatedAt DESC
+    `);
+  } catch {
+    reports = await pool.request().input('userId', sql.Int, userId).query(`
+      SELECT id, frontendId, fileName, uploadedAt, sizeLabel, score, analyticsJson, rawTextPreview
+      FROM dbo.CibilReports
+      WHERE userId = @userId
+      ORDER BY uploadedAt DESC, updatedAt DESC
+    `);
+  }
   const records = await pool.request().input('userId', sql.Int, userId).query(`
     SELECT reportId, recordKey, label, value, detail, status, category, sortOrder
     FROM dbo.CibilReportRecords
@@ -387,6 +407,11 @@ async function saveReportRow(
       .input('score', sql.Int, report.score)
       .input('analyticsJson', sql.NVarChar(sql.MAX), JSON.stringify(report.analytics))
       .input('rawTextPreview', sql.NVarChar(sql.MAX), report.rawTextPreview || null)
+      .input(
+        'bureauName',
+        sql.NVarChar(80),
+        String(report.bureauName || report.analytics.scoreName || 'CIBIL TransUnion').slice(0, 80)
+      )
       .query(`
         UPDATE dbo.CibilReports SET
           frontendId = @frontendId,
@@ -396,15 +421,16 @@ async function saveReportRow(
           score = @score,
           analyticsJson = @analyticsJson,
           rawTextPreview = @rawTextPreview,
+          bureauName = @bureauName,
           updatedAt = SYSUTCDATETIME()
         WHERE id = @id AND userId = @userId;
         IF @@ROWCOUNT = 0
           INSERT INTO dbo.CibilReports (
             id, userId, frontendId, fileName, uploadedAt, sizeLabel, score,
-            analyticsJson, rawTextPreview
+            analyticsJson, rawTextPreview, bureauName
           ) VALUES (
             @id, @userId, @frontendId, @fileName, @uploadedAt, @sizeLabel, @score,
-            @analyticsJson, @rawTextPreview
+            @analyticsJson, @rawTextPreview, @bureauName
           );
       `);
     await replaceReportRecords(tx, userId, reportId, report.records);
