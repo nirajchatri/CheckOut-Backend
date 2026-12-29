@@ -49,7 +49,19 @@ type BankDetails = {
   cardHolderName: string;
   cardNetwork: string;
   paymentDate: string;
+  cardColor: string;
+  debitCardName: string;
+  debitCardNumber: string;
+  debitCardNetwork: string;
+  debitCardValidThru: string;
+  debitCardHolderName: string;
+  debitCardColor: string;
 };
+
+function sanitizeCardColor(raw: unknown): string {
+  const value = String(raw || '').trim().toLowerCase();
+  return /^#[0-9a-f]{6}$/.test(value) ? value : '';
+}
 
 function sanitizeBankDetails(raw: unknown): BankDetails | null {
   if (!raw || typeof raw !== 'object') return null;
@@ -117,6 +129,27 @@ function sanitizeBankDetails(raw: unknown): BankDetails | null {
     paymentDate: String(o.paymentDate || '')
       .trim()
       .slice(0, 40),
+    cardColor: sanitizeCardColor(o.cardColor),
+    debitCardName: String(o.debitCardName || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, 120),
+    debitCardNumber: String(o.debitCardNumber || '')
+      .replace(/\D/g, '')
+      .slice(0, 19),
+    debitCardNetwork: String(o.debitCardNetwork || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, 40),
+    debitCardValidThru: String(o.debitCardValidThru || '')
+      .trim()
+      .replace(/[^\d/]/g, '')
+      .slice(0, 5),
+    debitCardHolderName: String(o.debitCardHolderName || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .slice(0, 120),
+    debitCardColor: sanitizeCardColor(o.debitCardColor),
   };
   if (
     !details.accountNumber &&
@@ -128,7 +161,13 @@ function sanitizeBankDetails(raw: unknown): BankDetails | null {
     !details.validThru &&
     !details.cardHolderName &&
     !details.cardNetwork &&
-    !details.paymentDate
+    !details.paymentDate &&
+    !details.cardColor &&
+    !details.debitCardName &&
+    !details.debitCardNumber &&
+    !details.debitCardNetwork &&
+    !details.debitCardValidThru &&
+    !details.debitCardHolderName
   ) {
     return null;
   }
