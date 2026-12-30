@@ -5,6 +5,8 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { apiRouter } from '../api/index.js';
+import { PUBLIC_CREDIT_CARDS_PATH, publicCreditCardsRouter } from '../api/appCreditCardsAdmin.js';
+import { PUBLIC_LOANS_PATH, publicLoansRouter } from '../api/appLoansAdmin.js';
 import { registerFinanceAppRoutes } from './financeApp/register.ts';
 import { bootstrapControlDbTables } from '../api/controlDb/sqlserverConnections.js';
 import { initializeStore as initializeCheckoutCmsStore } from '../api/checkoutCms/store.js';
@@ -50,6 +52,10 @@ const cmsCorsOrigins = String(process.env.CMS_CORS_ORIGIN ?? '')
   .map((value) => value.trim())
   .filter(Boolean);
 const allowedCorsOrigins = new Set([...defaultCorsOrigins, ...cmsCorsOrigins]);
+
+// Public read-only credit card catalog, open to any website. Mounted before the restricted CORS policy.
+app.use(PUBLIC_CREDIT_CARDS_PATH, publicCreditCardsRouter);
+app.use(PUBLIC_LOANS_PATH, publicLoansRouter);
 
 app.use(
   cors({

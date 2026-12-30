@@ -198,6 +198,20 @@ import {
   updateCheckoutAppPage,
 } from './appPagesAdmin.js';
 import {
+  createCreditCard,
+  deleteCreditCard,
+  listCreditCards,
+  toggleCreditCard,
+  updateCreditCard,
+} from './appCreditCardsAdmin.js';
+import {
+  createLoan,
+  deleteLoan,
+  listLoans,
+  toggleLoan,
+  updateLoan,
+} from './appLoansAdmin.js';
+import {
   createCheckoutAppBank,
   deleteCheckoutAppBank,
   listCheckoutAppBanks,
@@ -426,6 +440,20 @@ apiRouter.get('/checkout-app/pages/by-slug/:slug', getCheckoutAppPageBySlug);
 apiRouter.post('/checkout-app/pages', createCheckoutAppPage);
 apiRouter.put('/checkout-app/pages/:pageId', updateCheckoutAppPage);
 apiRouter.delete('/checkout-app/pages/:pageId', deleteCheckoutAppPage);
+
+/** Credit card catalog (checkout.dbo.app_credit_card) */
+apiRouter.get('/checkout-app/credit-cards', listCreditCards);
+apiRouter.post('/checkout-app/credit-cards', createCreditCard);
+apiRouter.put('/checkout-app/credit-cards/:cardId', updateCreditCard);
+apiRouter.patch('/checkout-app/credit-cards/:cardId/toggle', toggleCreditCard);
+apiRouter.delete('/checkout-app/credit-cards/:cardId', deleteCreditCard);
+
+/** Loan catalog (checkout.dbo.app_loan) */
+apiRouter.get('/checkout-app/loans', listLoans);
+apiRouter.post('/checkout-app/loans', createLoan);
+apiRouter.put('/checkout-app/loans/:loanId', updateLoan);
+apiRouter.patch('/checkout-app/loans/:loanId/toggle', toggleLoan);
+apiRouter.delete('/checkout-app/loans/:loanId', deleteLoan);
 
 /** Banks master (checkout.dbo.app_bank) */
 apiRouter.get('/checkout-app/banks/public', listCheckoutAppBanksPublic);

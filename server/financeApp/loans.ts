@@ -10,7 +10,7 @@ function authUser(req: Request): AuthUser {
 const GUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-const KINDS = new Set(['mortgage', 'vehicle', 'student', 'personal']);
+const KINDS = new Set(['mortgage', 'vehicle', 'student', 'personal', 'business', 'working_capital']);
 
 function asObj(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object') return null;
