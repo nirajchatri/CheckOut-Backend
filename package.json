@@ -4,8 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "start": "tsx index.js",
+    "start": "node --import tsx index.js",
     "dev": "tsx server/index.js",
+    "pm2:start": "pm2 start ecosystem.config.cjs",
+    "pm2:restart": "bash scripts/restart-checkout-api.sh",
     "cms:db-init": "node api/checkoutCms/db/runInit.js",
     "cms:db-migrate-saas": "node api/checkoutCms/db/runMigrateSaas.js",
     "import:rbi-banks": "node scripts/importRbiBanks.js"
