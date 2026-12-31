@@ -31,7 +31,7 @@ import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 import { ensureAuthTables, getPool } from './db.js';
 import { registerSyncRoutes } from './sync.js';
 import { ensureScaleSchema, runRetention } from './scaleSchema.js';
-import { mergeAndWriteChat, readChatFile } from './chatSync.js';
+import { deleteChatFile, mergeAndWriteChat, readChatFile } from './chatSync.js';
 
 const MODEL_NAME = 'gemini-4-hydrogen';
 
@@ -150,10 +150,27 @@ export function registerFinanceAppRoutes(app: Express) {
   app.put('/api/agent/chat-sync', requireAuth, async (req: Request, res: Response) => {
     try {
       const user = withProfileScope((req as Request & { authUser: AuthUser }).authUser);
-      const stored = await mergeAndWriteChat(user.id, (req.body as { messages?: unknown })?.messages);
+      const body = req.body as { messages?: unknown; replace?: unknown };
+      if (body?.replace === true) {
+        await deleteChatFile(user.id);
+        const stored = await mergeAndWriteChat(user.id, body.messages);
+        return res.json({ ok: true, messages: stored.messages, updatedAt: stored.updatedAt });
+      }
+      const stored = await mergeAndWriteChat(user.id, body?.messages);
       return res.json({ ok: true, messages: stored.messages, updatedAt: stored.updatedAt });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to save chat.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.delete('/api/agent/chat-sync', requireAuth, async (req: Request, res: Response) => {
+    try {
+      const user = withProfileScope((req as Request & { authUser: AuthUser }).authUser);
+      await deleteChatFile(user.id);
+      return res.json({ ok: true, messages: [], updatedAt: '' });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to clear chat.';
       return res.status(500).json({ ok: false, message });
     }
   });
