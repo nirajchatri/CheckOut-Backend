@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import type { Express, Request, Response, NextFunction } from 'express';
-import { ensureAuthTables, getPool, sql } from './db.js';
+import { ensureAuthTables, getPool, getReadPool, sql } from './db.js';
+import { getRedis, redisSessionKey } from './redisSessions.js';
+import { nextUserId } from './scaleSchema.js';
 
 const SESSION_COOKIE = 'checkout_app_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -425,6 +427,11 @@ async function persistSession(token: string, record: SessionRecord): Promise<voi
   try {
     const pool = await getPool();
     await ensureAuthTables(pool);
+    const redis = await getRedis();
+    if (redis) {
+      const ttl = Math.max(60, Math.floor((record.expiresAt - Date.now()) / 1000));
+      await redis.set(redisSessionKey(token), JSON.stringify(record), 'EX', ttl);
+    }
     await pool
       .request()
       .input('token', sql.NVarChar(128), token)
@@ -465,6 +472,8 @@ async function persistSession(token: string, record: SessionRecord): Promise<voi
 async function deletePersistedSession(token: string): Promise<void> {
   if (!token) return;
   try {
+    const redis = await getRedis();
+    if (redis) await redis.del(redisSessionKey(token));
     const pool = await getPool();
     await pool.request().input('token', sql.NVarChar(128), token).query(`
       DELETE FROM dbo.app_sessions WHERE token = @token
@@ -472,6 +481,33 @@ async function deletePersistedSession(token: string): Promise<void> {
   } catch (error) {
     console.error('[auth] Unable to delete session', error);
   }
+}
+
+async function loadPersistedSession(token: string): Promise<SessionRecord | null> {
+  const redis = await getRedis();
+  if (redis) {
+    const raw = await redis.get(redisSessionKey(token));
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as SessionRecord;
+        if (parsed?.userId) return parsed;
+      } catch {
+        /* fall through to SQL */
+      }
+    }
+  }
+  const pool = await getPool();
+  await ensureAuthTables(pool);
+  const result = await pool.request().input('token', sql.NVarChar(128), token).query(`
+    SELECT token, session_id AS sessionId, user_id AS userId, expires_at AS expiresAt,
+           created_at AS createdAt, last_active_at AS lastActiveAt,
+           last_user_active_at AS lastUserActiveAt, user_agent AS userAgent,
+           ip, label, client
+    FROM dbo.app_sessions
+    WHERE token = @token AND expires_at >= SYSDATETIME()
+  `);
+  const row = result.recordset?.[0] as Record<string, unknown> | undefined;
+  return row ? sessionRowToRecord(row) : null;
 }
 
 async function dropSession(token: string): Promise<void> {
@@ -490,24 +526,6 @@ async function ensureSessionsLoaded(): Promise<void> {
         await pool.request().query(`
           DELETE FROM dbo.app_sessions WHERE expires_at < SYSDATETIME()
         `);
-        const result = await pool.request().query(`
-          SELECT token, session_id AS sessionId, user_id AS userId, expires_at AS expiresAt,
-                 created_at AS createdAt, last_active_at AS lastActiveAt,
-                 last_user_active_at AS lastUserActiveAt, user_agent AS userAgent,
-                 ip, label, client
-          FROM dbo.app_sessions
-          WHERE expires_at >= SYSDATETIME()
-        `);
-        for (const row of result.recordset || []) {
-          const token = String(row.token || '');
-          const record = sessionRowToRecord(row as Record<string, unknown>);
-          if (!token || !record) continue;
-          if (sessionIdleExpired(record)) {
-            await deletePersistedSession(token);
-            continue;
-          }
-          sessions.set(token, record);
-        }
         sessionsLoaded = true;
       } catch (error) {
         sessionsLoadPromise = null;
@@ -650,41 +668,55 @@ const USER_SELECT = `
   authUserId, role, createdAt, [plan], trialEndsAt, mobile, createdByUserId
 `;
 
-async function nextUserId(pool: sql.ConnectionPool): Promise<number> {
-  const result = await pool.request().query(`SELECT ISNULL(MAX(id), 0) + 1 AS nextId FROM dbo.Users`);
-  return Number(result.recordset?.[0]?.nextId) || 1;
-}
-
 async function findUserByMobile(pool: sql.ConnectionPool, mobile: string) {
-  const result = await pool
+  const indexed = await pool
     .request()
     .input('mobile', sql.NVarChar, mobile)
     .input('mobilePlus', sql.NVarChar, `+91${mobile}`).query(`
       SELECT TOP 1 ${USER_SELECT}
       FROM dbo.Users
       WHERE mobile = @mobile
-         OR username = @mobile OR username = @mobilePlus
-         OR REPLACE(REPLACE(ISNULL(username, ''), '+91', ''), ' ', '') = @mobile
+         OR username = @mobile
+         OR username = @mobilePlus
     `);
-  return result.recordset?.[0] || null;
+  if (indexed.recordset?.[0]) return indexed.recordset[0];
+  const fallback = await pool
+    .request()
+    .input('mobile', sql.NVarChar, mobile).query(`
+      SELECT TOP 1 ${USER_SELECT}
+      FROM dbo.Users
+      WHERE REPLACE(REPLACE(ISNULL(username, ''), '+91', ''), ' ', '') = @mobile
+    `);
+  return fallback.recordset?.[0] || null;
 }
 
 async function findUserByEmail(pool: sql.ConnectionPool, email: string) {
-  const result = await pool.request().input('email', sql.NVarChar, email).query(`
+  const normalized = normalizeEmail(email) || String(email || '').trim().toLowerCase();
+  const result = await pool.request().input('email', sql.NVarChar, normalized).query(`
     SELECT TOP 1 ${USER_SELECT}
     FROM dbo.Users
-    WHERE LOWER(LTRIM(RTRIM(username))) = @email
+    WHERE username = @email
   `);
   return result.recordset?.[0] || null;
 }
 
 async function findUserByAuthUserId(pool: sql.ConnectionPool, authUserId: string) {
-  const result = await pool.request().input('authUserId', sql.NVarChar, authUserId).query(`
+  try {
+    const result = await pool.request().input('authUserId', sql.NVarChar(128), authUserId).query(`
+      SELECT TOP 1 ${USER_SELECT}
+      FROM dbo.Users
+      WHERE authUserIdKey = @authUserId
+    `);
+    if (result.recordset?.[0]) return result.recordset[0];
+  } catch {
+    /* computed login key is created by scale migrations */
+  }
+  const fallback = await pool.request().input('authUserId', sql.NVarChar, authUserId).query(`
     SELECT TOP 1 ${USER_SELECT}
     FROM dbo.Users
     WHERE authUserId = @authUserId
   `);
-  return result.recordset?.[0] || null;
+  return fallback.recordset?.[0] || null;
 }
 
 async function findUserById(pool: sql.ConnectionPool, id: number) {
@@ -712,6 +744,9 @@ async function insertUser(
   }
 ) {
   const id = await nextUserId(pool);
+  const username = input.username.includes('@')
+    ? (normalizeEmail(input.username) || input.username.trim().toLowerCase())
+    : input.username;
   const mobile = normalizeMobile(input.mobile) || normalizeMobile(input.username.includes('@') ? '' : input.username);
   const createdByUserId =
     Number.isFinite(Number(input.createdByUserId)) && Number(input.createdByUserId) > 0
@@ -720,7 +755,7 @@ async function insertUser(
   const insert = await pool
     .request()
     .input('id', sql.Int, id)
-    .input('username', sql.NVarChar, input.username)
+    .input('username', sql.NVarChar, username)
     .input('firstName', sql.NVarChar, input.firstName || null)
     .input('lastName', sql.NVarChar, input.lastName || null)
     .input('password', sql.NVarChar, input.password || null)
@@ -751,11 +786,14 @@ export async function getSessionUser(req: Request): Promise<AuthUser | null> {
   await ensureSessionsLoaded();
   const token = readSessionToken(req);
   if (!token) return null;
-  const session = sessions.get(token);
+  let session = sessions.get(token) || null;
+  if (!session) {
+    session = await loadPersistedSession(token);
+    if (session) sessions.set(token, session);
+  }
   const now = Date.now();
   if (!session || session.expiresAt < now || sessionIdleExpired(session, now)) {
     if (session) await dropSession(token);
-    else await deletePersistedSession(token);
     return null;
   }
   touchSession(token, session);
@@ -1712,17 +1750,42 @@ export function registerAuthRoutes(app: Express) {
     }
   });
 
-  app.get('/api/admin/users', requireAdmin, async (_req, res) => {
+  app.get('/api/admin/users', requireAdmin, async (req, res) => {
     try {
-      const pool = await getPool();
+      const pool = await getReadPool();
       await ensureAuthTables(pool);
-      const result = await pool.request().query(`
-        SELECT ${USER_SELECT}
-        FROM dbo.Users
-        ORDER BY id DESC
-      `);
-      const users = (result.recordset || []).map((row) => mapUser(row));
-      return res.json({ ok: true, users });
+      const paged = req.query.page != null || req.query.pageSize != null;
+      const page = Math.max(1, Number(req.query.page) || 1);
+      const pageSize = Math.min(200, Math.max(1, Number(req.query.pageSize) || 50));
+      const q = String(req.query.q || '').trim();
+      const offset = (page - 1) * pageSize;
+      const where = q
+        ? '(username LIKE @q OR firstName LIKE @q OR lastName LIKE @q OR mobile LIKE @q)'
+        : '1 = 1';
+      const countReq = pool.request();
+      if (q) countReq.input('q', sql.NVarChar, `%${q}%`);
+      const count = await countReq.query(`SELECT COUNT(*) AS n FROM dbo.Users WHERE ${where}`);
+      const listReq = pool.request();
+      if (q) listReq.input('q', sql.NVarChar, `%${q}%`);
+      if (paged) {
+        listReq.input('offset', sql.Int, offset).input('limit', sql.Int, pageSize);
+      }
+      const result = await listReq.query(`
+          SELECT id, username, firstName, lastName, middleName, totalBalance,
+                 authUserId, role, createdAt, [plan], trialEndsAt, mobile, createdByUserId
+          FROM dbo.Users
+          WHERE ${where}
+          ORDER BY id DESC
+          ${paged ? 'OFFSET @offset ROWS FETCH NEXT @limit ROWS ONLY' : ''}
+        `);
+      const users = (result.recordset || []).map((row) => mapUser({ ...row, password: '', avatar: null }));
+      return res.json({
+        ok: true,
+        users,
+        total: Number(count.recordset?.[0]?.n || 0),
+        page: paged ? page : 1,
+        pageSize: paged ? pageSize : users.length,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to list users.';
       return res.status(500).json({ ok: false, message });

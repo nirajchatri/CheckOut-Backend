@@ -58,6 +58,13 @@ async function dropLegacyAppUsers(pool) {
 }
 
 async function nextUserId(pool) {
+  try {
+    const sequenced = await pool.request().query(`SELECT NEXT VALUE FOR dbo.UsersIdSeq AS nextId`);
+    const id = Number(sequenced.recordset?.[0]?.nextId);
+    if (Number.isFinite(id) && id > 0) return id;
+  } catch {
+    /* sequence is created by finance scale migrations */
+  }
   const result = await pool.request().query(`SELECT ISNULL(MAX(id), 0) + 1 AS nextId FROM dbo.Users`);
   return Number(result.recordset?.[0]?.nextId) || 1;
 }
@@ -84,7 +91,7 @@ async function upsertAppUserFromGoogle(profile) {
   if (!existing.recordset?.length) {
     existing = await pool.request().input("email", sql.NVarChar, email).query(`
       SELECT TOP 1 ${USER_SELECT}
-      FROM dbo.Users WHERE LOWER(LTRIM(RTRIM(username))) = @email
+      FROM dbo.Users WHERE username = @email
     `);
   }
 

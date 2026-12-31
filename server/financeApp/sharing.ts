@@ -216,8 +216,8 @@ export function registerSharingRoutes(app: Express) {
       // Resolve invitee if they already have an account (username may be email)
       const invitee = await pool.request().input('email', sql.NVarChar(320), email).query(`
         SELECT TOP 1 id FROM dbo.Users
-        WHERE LOWER(LTRIM(RTRIM(username))) = @email
-           OR LOWER(LTRIM(RTRIM(ISNULL(authUserId, '')))) = @email
+        WHERE username = @email
+           OR authUserIdKey = @email
       `);
       const inviteeUserId = invitee.recordset?.[0]?.id != null ? Number(invitee.recordset[0].id) : null;
 
@@ -335,8 +335,8 @@ export function registerSharingRoutes(app: Express) {
       }
       const invitee = await ctx.pool.request().input('email', sql.NVarChar(320), email).query(`
         SELECT TOP 1 id FROM dbo.Users
-        WHERE LOWER(LTRIM(RTRIM(username))) = @email
-           OR LOWER(LTRIM(RTRIM(ISNULL(authUserId, '')))) = @email
+        WHERE username = @email
+           OR authUserIdKey = @email
       `);
       const inserted = await ctx
         .scoped()

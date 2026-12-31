@@ -29,6 +29,8 @@ import { registerPaymentRoutes } from './payments.js';
 import { registerHelpRoutes } from './helpContent.js';
 import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 import { ensureAuthTables, getPool } from './db.js';
+import { registerSyncRoutes } from './sync.js';
+import { ensureScaleSchema, runRetention } from './scaleSchema.js';
 
 const MODEL_NAME = 'gemini-4-hydrogen';
 
@@ -103,6 +105,17 @@ export function registerFinanceAppRoutes(app: Express) {
   registerInvestmentRoutes(app);
   registerPaymentRoutes(app);
   registerHelpRoutes(app);
+  registerSyncRoutes(app);
+
+  void getPool()
+    .then(async (pool) => {
+      await ensureAuthTables(pool);
+      await ensureScaleSchema(pool);
+      await runRetention(pool);
+    })
+    .catch((error) => {
+      console.error('[scale] startup migration failed', error);
+    });
 
   app.get('/api/finance/health', async (_req: Request, res: Response) => {
     try {
@@ -112,6 +125,9 @@ export function registerFinanceAppRoutes(app: Express) {
       res.json({
         ok: true,
         database: db.recordset?.[0]?.db || null,
+        readReplica: Boolean(String(process.env.MSSQL_READ_SERVER || '').trim()),
+        redisSessions: Boolean(String(process.env.REDIS_URL || '').trim()),
+        blobRoot: Boolean(String(process.env.BLOB_ROOT || '').trim()) || true,
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Database unavailable';

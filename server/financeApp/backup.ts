@@ -1,7 +1,9 @@
+import { randomUUID } from 'crypto';
 import type { Express, Request } from 'express';
 import multer from 'multer';
 import JSZip from 'jszip';
 import { getPool, sql } from './db.js';
+import { backupBlobPath, getBlob, putBlob } from './blobStore.js';
 import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 
 function authUser(req: Request): AuthUser {
@@ -27,6 +29,7 @@ async function ensureBackupTables(pool: sql.ConnectionPool): Promise<void> {
         sizeBytes INT NOT NULL CONSTRAINT DF_UserBackups_size DEFAULT 0,
         countsJson NVARCHAR(MAX) NOT NULL CONSTRAINT DF_UserBackups_counts DEFAULT N'{}',
         payload VARBINARY(MAX) NULL,
+        payloadPath NVARCHAR(400) NULL,
         createdAt DATETIME2 NOT NULL CONSTRAINT DF_UserBackups_created DEFAULT SYSDATETIME(),
         CONSTRAINT PK_UserBackups PRIMARY KEY (id)
       );
@@ -246,15 +249,24 @@ async function saveAutoBackup(
   counts: Record<string, number>
 ): Promise<void> {
   const label = `Automatic backup ${new Date().toISOString().slice(0, 10)}`;
+  const backupId = randomUUID();
+  let payloadPath: string | null = null;
+  try {
+    payloadPath = await putBlob(backupBlobPath(userId, backupId), buffer);
+  } catch (error) {
+    console.error('[backup] blob store write failed', error);
+  }
   await pool
     .request()
+    .input('id', sql.UniqueIdentifier, backupId)
     .input('userId', sql.Int, userId)
     .input('label', sql.NVarChar(200), label)
     .input('size', sql.Int, buffer.length)
     .input('counts', sql.NVarChar(sql.MAX), JSON.stringify(counts))
-    .input('payload', sql.VarBinary(sql.MAX), buffer).query(`
-      INSERT INTO dbo.UserBackups (id, userId, kind, label, sizeBytes, countsJson, payload, createdAt)
-      VALUES (NEWID(), @userId, N'auto', @label, @size, @counts, @payload, SYSDATETIME())
+    .input('payload', sql.VarBinary(sql.MAX), payloadPath ? null : buffer)
+    .input('payloadPath', sql.NVarChar(400), payloadPath).query(`
+      INSERT INTO dbo.UserBackups (id, userId, kind, label, sizeBytes, countsJson, payload, payloadPath, createdAt)
+      VALUES (@id, @userId, N'auto', @label, @size, @counts, @payload, @payloadPath, SYSDATETIME())
     `);
   await pruneAutoBackups(pool, userId);
 }

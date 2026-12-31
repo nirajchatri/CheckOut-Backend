@@ -484,6 +484,19 @@ function errorMessage(error: unknown, fallback: string): string {
 export async function migrateAccountDetails(): Promise<void> {
   const pool = await getPool();
   await ensureAccountDetailTables(pool);
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.app_schema_migrations', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.app_schema_migrations (
+        id NVARCHAR(80) NOT NULL CONSTRAINT PK_app_schema_migrations PRIMARY KEY,
+        applied_at DATETIME2 NOT NULL CONSTRAINT DF_app_schema_migrations_applied DEFAULT SYSDATETIME()
+      );
+    END
+  `);
+  const done = await pool.request().query(`
+    SELECT TOP 1 id FROM dbo.app_schema_migrations WHERE id = N'account-details-v1'
+  `);
+  if (done.recordset?.[0]) return;
   const result = await pool
     .request()
     .query(`SELECT id, userId, externalData FROM dbo.Accounts WHERE userId IS NOT NULL AND externalData IS NOT NULL`);
@@ -493,6 +506,10 @@ export async function migrateAccountDetails(): Promise<void> {
     byUser.set(userId, [...(byUser.get(userId) || []), row]);
   }
   for (const [userId, rows] of byUser) await loadAccountExtras(pool, userId, rows, sanitizeBankDetails);
+  await pool.request().query(`
+    IF NOT EXISTS (SELECT 1 FROM dbo.app_schema_migrations WHERE id = N'account-details-v1')
+      INSERT INTO dbo.app_schema_migrations (id) VALUES (N'account-details-v1');
+  `);
 }
 
 export function registerBanksAccountsRoutes(app: Express) {

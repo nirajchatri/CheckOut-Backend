@@ -1,4 +1,5 @@
 import sql from 'mssql';
+import { ensureScaleSchema } from './scaleSchema.js';
 
 export { sql };
 
@@ -19,8 +20,13 @@ function envValue(name: string, fallback = ''): string {
   return value;
 }
 
-function buildSqlConfig(database: string): sql.config {
-  const server = envValue('MSSQL_SERVER');
+function poolMax(): number {
+  const raw = Number(envValue('MSSQL_POOL_MAX', '20') || 20);
+  return Number.isFinite(raw) && raw > 0 ? Math.min(Math.floor(raw), 100) : 20;
+}
+
+function buildSqlConfig(database: string, serverOverride = ''): sql.config {
+  const server = serverOverride || envValue('MSSQL_SERVER');
   const user = envValue('MSSQL_USER');
   const password = envValue('MSSQL_PASSWORD');
   if (!server || !user || !password) {
@@ -35,11 +41,12 @@ function buildSqlConfig(database: string): sql.config {
     options: {
       encrypt: envFlag('MSSQL_ENCRYPT', false),
       trustServerCertificate: envFlag('MSSQL_TRUST_SERVER_CERTIFICATE', true),
+      readOnlyIntent: Boolean(serverOverride),
     },
     connectionTimeout: 20_000,
     requestTimeout: 20_000,
     pool: {
-      max: 10,
+      max: poolMax(),
       min: 0,
       idleTimeoutMillis: 30_000,
     },
@@ -56,6 +63,7 @@ export function getCheckoutSqlConfig(): sql.config {
 }
 
 let poolPromise: Promise<sql.ConnectionPool> | null = null;
+let readPoolPromise: Promise<sql.ConnectionPool> | null = null;
 
 export async function getPool(): Promise<sql.ConnectionPool> {
   if (!poolPromise) {
@@ -72,12 +80,42 @@ export async function getPool(): Promise<sql.ConnectionPool> {
   return poolPromise;
 }
 
+export async function getReadPool(): Promise<sql.ConnectionPool> {
+  const readServer = envValue('MSSQL_READ_SERVER');
+  if (!readServer) return getPool();
+  if (!readPoolPromise) {
+    const pool = new sql.ConnectionPool(buildSqlConfig(envValue('MSSQL_DATABASE', 'checkout'), readServer));
+    pool.on('error', (error) => {
+      console.error('[checkout-sql-read] pool error', error);
+      readPoolPromise = null;
+    });
+    readPoolPromise = pool.connect().catch((error) => {
+      readPoolPromise = null;
+      throw error;
+    });
+  }
+  return readPoolPromise;
+}
+
 export async function getCheckoutPool(): Promise<sql.ConnectionPool> {
   return getPool();
 }
 
+let authTablesReady: Promise<void> | null = null;
+
 /** Ensure OTP helper table + Users.mobile column. Customer profiles live in dbo.Users. */
 export async function ensureAuthTables(pool: sql.ConnectionPool): Promise<void> {
+  if (!authTablesReady) {
+    authTablesReady = applyAuthTables(pool).catch((error) => {
+      authTablesReady = null;
+      throw error;
+    });
+  }
+  await authTablesReady;
+  await ensureScaleSchema(pool);
+}
+
+async function applyAuthTables(pool: sql.ConnectionPool): Promise<void> {
   await pool.request().query(`
     IF OBJECT_ID(N'dbo.app_login_otp', N'U') IS NULL
     BEGIN
@@ -130,21 +168,6 @@ export async function ensureAuthTables(pool: sql.ConnectionPool): Promise<void> 
        )
     BEGIN
       CREATE INDEX IX_Users_createdByUserId ON dbo.Users(createdByUserId);
-    END
-  `);
-
-  // Backfill mobile from username when username is a 10-digit Indian mobile
-  await pool.request().query(`
-    IF OBJECT_ID(N'dbo.Users', N'U') IS NOT NULL
-       AND COL_LENGTH(N'dbo.Users', N'mobile') IS NOT NULL
-    BEGIN
-      UPDATE dbo.Users
-      SET mobile = RIGHT(REPLACE(REPLACE(LTRIM(RTRIM(username)), N'+91', N''), N' ', N''), 10)
-      WHERE (mobile IS NULL OR LTRIM(RTRIM(mobile)) = N'')
-        AND username IS NOT NULL
-        AND username NOT LIKE N'%@%'
-        AND LEN(RIGHT(REPLACE(REPLACE(LTRIM(RTRIM(username)), N'+91', N''), N' ', N''), 10)) = 10
-        AND RIGHT(REPLACE(REPLACE(LTRIM(RTRIM(username)), N'+91', N''), N' ', N''), 10) LIKE N'[6-9]%';
     END
   `);
 

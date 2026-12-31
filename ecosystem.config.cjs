@@ -1,5 +1,7 @@
 const path = require('path');
 
+const instances = Math.max(1, Number(process.env.API_INSTANCES || 1) || 1);
+
 module.exports = {
   apps: [
     {
@@ -8,8 +10,8 @@ module.exports = {
       script: path.join(__dirname, 'index.js'),
       interpreter: 'node',
       node_args: '--import tsx',
-      instances: 1,
-      exec_mode: 'fork',
+      instances,
+      exec_mode: instances > 1 ? 'cluster' : 'fork',
       treekill: true,
       kill_timeout: 8000,
       listen_timeout: 15000,

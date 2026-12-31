@@ -16,7 +16,7 @@ function getSqlConfig() {
       trustServerCertificate: process.env.MSSQL_TRUST_SERVER_CERTIFICATE !== "false"
     },
     pool: {
-      max: 10,
+      max: Number(process.env.MSSQL_POOL_MAX || 20) || 20,
       min: 0,
       idleTimeoutMillis: 3e4
     }
