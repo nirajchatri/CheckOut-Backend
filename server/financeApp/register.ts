@@ -31,6 +31,7 @@ import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 import { ensureAuthTables, getPool } from './db.js';
 import { registerSyncRoutes } from './sync.js';
 import { ensureScaleSchema, runRetention } from './scaleSchema.js';
+import { mergeAndWriteChat, readChatFile } from './chatSync.js';
 
 const MODEL_NAME = 'gemini-4-hydrogen';
 
@@ -132,6 +133,28 @@ export function registerFinanceAppRoutes(app: Express) {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Database unavailable';
       res.status(503).json({ ok: false, message });
+    }
+  });
+
+  app.get('/api/agent/chat-sync', requireAuth, async (req: Request, res: Response) => {
+    try {
+      const user = withProfileScope((req as Request & { authUser: AuthUser }).authUser);
+      const stored = await readChatFile(user.id);
+      return res.json({ ok: true, messages: stored.messages, updatedAt: stored.updatedAt });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load chat.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.put('/api/agent/chat-sync', requireAuth, async (req: Request, res: Response) => {
+    try {
+      const user = withProfileScope((req as Request & { authUser: AuthUser }).authUser);
+      const stored = await mergeAndWriteChat(user.id, (req.body as { messages?: unknown })?.messages);
+      return res.json({ ok: true, messages: stored.messages, updatedAt: stored.updatedAt });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to save chat.';
+      return res.status(500).json({ ok: false, message });
     }
   });
 

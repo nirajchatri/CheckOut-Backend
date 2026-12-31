@@ -134,6 +134,12 @@ export async function deleteCheckoutAppUser(req, res) {
     await pool.request().input('id', sql.Int, userId).query(`
       DELETE FROM dbo.Users WHERE id = @id
     `);
+    try {
+      const { deleteChatFile } = await import('../server/financeApp/chatSync.js');
+      await deleteChatFile(userId);
+    } catch {
+      /* chat file is optional */
+    }
     return res.json({ ok: true, message: 'User deleted.' });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unable to delete user.';

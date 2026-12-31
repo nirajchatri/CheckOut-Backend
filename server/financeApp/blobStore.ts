@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile } from 'fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -26,6 +26,19 @@ export async function getBlob(relativePath: string): Promise<Buffer | null> {
   }
 }
 
+export async function deleteBlob(relativePath: string): Promise<void> {
+  const safe = relativePath.replace(/\\/g, '/').replace(/\.\./g, '');
+  try {
+    await unlink(path.join(blobRoot(), safe));
+  } catch {
+    /* already gone */
+  }
+}
+
 export function backupBlobPath(userId: number, backupId: string): string {
   return `backups/${userId}/${backupId}.zip`;
+}
+
+export function chatBlobPath(userId: number): string {
+  return `chat/${userId}.bin`;
 }

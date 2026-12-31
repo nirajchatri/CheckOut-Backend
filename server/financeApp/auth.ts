@@ -1742,6 +1742,8 @@ export function registerAuthRoutes(app: Express) {
         DELETE FROM dbo.app_device_tokens WHERE user_id = @id;
         DELETE FROM dbo.Users WHERE id = @id AND createdByUserId IS NOT NULL;
       `);
+      const { deleteChatFile } = await import('./chatSync.js');
+      await deleteChatFile(targetId);
 
       return res.json({ ok: true, message: 'User removed.' });
     } catch (error) {
