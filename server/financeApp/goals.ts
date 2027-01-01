@@ -443,6 +443,9 @@ export function registerGoalRoutes(app: Express) {
       const pool = await getPool();
       await ensureGoalSchema(pool);
       const goals = await loadGoalsForUser(pool, user.id);
+      void import('./notificationJobs.js')
+        .then(({ scanUserNotifications }) => scanUserNotifications(user.id))
+        .catch((error) => console.error('[notify-goal]', error instanceof Error ? error.message : error));
       return res.json({ ok: true, goals });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to load goals.';
@@ -476,6 +479,11 @@ export function registerGoalRoutes(app: Express) {
       await saveGoalRow(pool, user.id, goal, existing.length);
       const goals = await loadGoalsForUser(pool, user.id);
       const saved = goals.find((g) => g.id === goal.id) || goal;
+      void import('./notificationJobs.js')
+        .then(({ notifyGoalAdded, scanUserNotifications }) =>
+          notifyGoalAdded(user.id, saved).then(() => scanUserNotifications(user.id, true))
+        )
+        .catch((error) => console.error('[notify-goal]', error instanceof Error ? error.message : error));
       return res.status(201).json({ ok: true, goal: saved, goals });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to create goal.';
@@ -498,6 +506,9 @@ export function registerGoalRoutes(app: Express) {
       await saveGoalRow(pool, user.id, goal, index);
       const goals = await loadGoalsForUser(pool, user.id);
       const saved = goals.find((g) => g.id === id) || goal;
+      void import('./notificationJobs.js')
+        .then(({ scanUserNotifications }) => scanUserNotifications(user.id, true))
+        .catch((error) => console.error('[notify-goal]', error instanceof Error ? error.message : error));
       return res.json({ ok: true, goal: saved, goals });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to update goal.';
@@ -537,8 +548,17 @@ export function registerGoalRoutes(app: Express) {
         .slice(0, 200);
       const pool = await getPool();
       await ensureGoalSchema(pool);
+      const beforeIds = new Set((await loadGoalsForUser(pool, user.id)).map((goal) => goal.id));
       await saveGoalsForUser(pool, user.id, goals);
       const saved = await loadGoalsForUser(pool, user.id);
+      void import('./notificationJobs.js')
+        .then(async ({ notifyGoalAdded, scanUserNotifications }) => {
+          for (const goal of saved) {
+            if (!beforeIds.has(goal.id)) await notifyGoalAdded(user.id, goal);
+          }
+          await scanUserNotifications(user.id, true);
+        })
+        .catch((error) => console.error('[notify-goal]', error instanceof Error ? error.message : error));
       return res.json({ ok: true, goals: saved });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to save goals.';

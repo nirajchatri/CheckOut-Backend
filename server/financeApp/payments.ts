@@ -257,6 +257,24 @@ async function loadSubscriptions(pool: sql.ConnectionPool, userId: number): Prom
   return (result.recordset || []).map((row: Record<string, unknown>) => mapSubscription(row));
 }
 
+export async function ensureOpenPaymentCharges(pool: sql.ConnectionPool, userId?: number): Promise<void> {
+  await ensurePaymentSchema(pool);
+  if (userId) {
+    const subscriptions = await loadSubscriptions(pool, userId);
+    await syncCharges(pool, userId, subscriptions);
+    return;
+  }
+  const users = await pool.request().query(`
+    SELECT DISTINCT userId FROM dbo.PaymentSubscriptions WHERE deletedAt IS NULL
+  `);
+  for (const row of users.recordset || []) {
+    const id = Number(row.userId);
+    if (!id) continue;
+    const subscriptions = await loadSubscriptions(pool, id);
+    await syncCharges(pool, id, subscriptions);
+  }
+}
+
 async function syncCharges(pool: sql.ConnectionPool, userId: number, subscriptions: SubscriptionRow[]) {
   const today = todayIso();
   for (const sub of subscriptions) {
@@ -482,6 +500,9 @@ export function registerPaymentRoutes(app: Express) {
       const pool = await getPool();
       await ensurePaymentSchema(pool);
       const overview = await loadOverview(pool, user.id);
+      void import('./notificationJobs.js')
+        .then(({ scanUserNotifications }) => scanUserNotifications(user.id))
+        .catch((error) => console.error('[notify-payments]', error instanceof Error ? error.message : error));
       return res.json({ ok: true, ...overview });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to load payments.';
@@ -540,6 +561,16 @@ export function registerPaymentRoutes(app: Express) {
           WHERE id = @id AND userId = @userId
         `);
       const overview = await loadOverview(pool, user.id);
+      void import('./notificationJobs.js')
+        .then(({ notifySubscriptionAdded, scanUserNotifications }) =>
+          notifySubscriptionAdded(user.id, {
+            id,
+            name: body.name,
+            nextDueDate: body.nextDueDate,
+            category: body.category,
+          }).then(() => scanUserNotifications(user.id, true))
+        )
+        .catch((error) => console.error('[notify-subscription]', error instanceof Error ? error.message : error));
       return res.json({ ok: true, id, ...overview });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to save subscription.';
@@ -598,6 +629,9 @@ export function registerPaymentRoutes(app: Express) {
           WHERE subscriptionId = @subscriptionId AND userId = @userId AND status <> N'paid'
         `);
       const overview = await loadOverview(pool, user.id);
+      void import('./notificationJobs.js')
+        .then(({ scanUserNotifications }) => scanUserNotifications(user.id, true))
+        .catch((error) => console.error('[notify-subscription]', error instanceof Error ? error.message : error));
       return res.json({ ok: true, ...overview });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to update subscription.';
@@ -621,6 +655,18 @@ export function registerPaymentRoutes(app: Express) {
           WHERE id = @id AND userId = @userId AND deletedAt IS NULL
         `);
       if (!updated.rowsAffected?.[0]) return res.status(404).json({ ok: false, message: 'Subscription not found.' });
+      void import('./notificationDispatch.js')
+        .then(({ notifyUser }) =>
+          notifyUser({
+            userId: user.id,
+            type: 'payment_reminders',
+            title: 'Subscription ended',
+            message: 'A payment or subscription was cancelled and will not create new bills.',
+            eventKey: `subscription-ended:${String(req.params.id).toLowerCase()}`,
+            href: '/payments',
+          })
+        )
+        .catch((error) => console.error('[notify-subscription]', error instanceof Error ? error.message : error));
       const overview = await loadOverview(pool, user.id);
       return res.json({ ok: true, ...overview });
     } catch (error) {

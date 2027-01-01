@@ -7,6 +7,7 @@ import { registerVehicleRoutes } from './vehicles.js';
 import { registerAccountGroupRoutes } from './accountGroups.js';
 import { ensureNotificationDevicesTable, ensureNotificationsTable, registerNotificationRoutes } from './notifications.js';
 import { startNotificationJobs } from './notificationJobs.js';
+import { registerAlertRoutes } from './alerts.js';
 import { registerAppearanceRoutes } from './appearance.js';
 import { registerPlacesRoutes } from './places.js';
 import { registerTagRoutes } from './tags.js';
@@ -86,6 +87,7 @@ export function registerFinanceAppRoutes(app: Express) {
   registerVehicleRoutes(app);
   registerAccountGroupRoutes(app);
   registerNotificationRoutes(app);
+  registerAlertRoutes(app);
   registerAppearanceRoutes(app);
   registerPlacesRoutes(app);
   registerTagRoutes(app);

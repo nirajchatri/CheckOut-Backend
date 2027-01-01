@@ -172,9 +172,12 @@ export async function notifyUser(input: NotifyInput): Promise<{ created: boolean
   if (!enabled) return { created: false };
 
   const hasChannels = input.type === 'welcome' ? true : notificationHasChannels(prefType);
-  const wantInApp = input.inApp ?? (input.type === 'welcome' ? true : Boolean(pref?.inApp ?? true));
-  const wantEmail = input.email ?? (hasChannels && Boolean(pref?.email));
-  const wantPush = input.push ?? (hasChannels && Boolean(pref?.push));
+  const prefInApp = input.type === 'welcome' || !hasChannels ? true : Boolean(pref?.inApp);
+  const prefEmail = input.type === 'welcome' ? false : hasChannels && Boolean(pref?.email);
+  const prefPush = input.type === 'welcome' ? true : hasChannels && Boolean(pref?.push);
+  const wantInApp = prefInApp && input.inApp !== false;
+  const wantEmail = prefEmail && input.email !== false;
+  const wantPush = prefPush && input.push !== false;
   const wantSms = Boolean(input.forceSms || input.sms);
 
   let id: string | undefined;

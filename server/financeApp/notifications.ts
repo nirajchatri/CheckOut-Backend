@@ -6,6 +6,7 @@ export const NOTIFICATION_TYPES = [
   'watchlist_alerts',
   'unrealized_loss_alerts',
   'payment_reminders',
+  'goal_alerts',
   'invitations',
   'app_updates',
 ] as const;
@@ -51,6 +52,14 @@ const DEFAULTS: Record<
     email: true,
     hasChannels: true,
     title: 'Payment reminders',
+  },
+  goal_alerts: {
+    enabled: true,
+    inApp: true,
+    push: true,
+    email: true,
+    hasChannels: true,
+    title: 'Goal alerts',
   },
   invitations: {
     enabled: true,
@@ -307,6 +316,8 @@ export function registerNotificationRoutes(app: Express) {
       const user = authUser(req);
       const pool = await getPool();
       await ensureNotificationsTable(pool);
+      const { scanUserNotifications } = await import('./notificationJobs.js');
+      await scanUserNotifications(user.id);
       const result = await pool.request().input('userId', sql.Int, user.id).query(`
         SELECT TOP 80 id, type, title, message, payload, status, createdAt, readAt
         FROM dbo.Notifications
@@ -330,6 +341,8 @@ export function registerNotificationRoutes(app: Express) {
       const user = authUser(req);
       const pool = await getPool();
       await ensureNotificationsTable(pool);
+      const { scanUserNotifications } = await import('./notificationJobs.js');
+      await scanUserNotifications(user.id);
       const result = await pool.request().input('userId', sql.Int, user.id).query(`
         SELECT COUNT(1) AS unreadCount
         FROM dbo.Notifications
