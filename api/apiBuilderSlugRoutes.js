@@ -69,6 +69,9 @@ export const RESERVED_BLUEPRINT_SLUGS = new Set([
   'finance',
   'agent',
   'checkout-app',
+  'alerts',
+  'sync',
+  'app-version',
 ]);
 
 export const isBlueprintSlugShape = (s) => /^[a-z0-9][a-z0-9-]*$/i.test(String(s || '').trim());

@@ -98,7 +98,39 @@ async function firebaseAccessToken(): Promise<string | null> {
   return token.token || null;
 }
 
-async function sendFcm(token: string, title: string, message: string, href?: string): Promise<void> {
+async function unreadBadgeCount(userId: number): Promise<number> {
+  const pool = await getPool();
+  await ensureNotificationsTable(pool);
+  const unread = await pool.request().input('userId', sql.Int, userId).query(`
+    SELECT eventKey, title, message, type
+    FROM dbo.Notifications
+    WHERE userId = @userId AND status = N'unread'
+  `);
+  let events = 0;
+  for (const row of unread.recordset || []) {
+    const key = String(row.eventKey || '');
+    if (
+      key.startsWith('payment:') ||
+      key.startsWith('payment-overdue:') ||
+      key.startsWith('goal-due:') ||
+      key.startsWith('goal-overdue:') ||
+      key.startsWith('goal-reached:') ||
+      key.startsWith('subscription-ending:')
+    ) {
+      continue;
+    }
+    events += 1;
+  }
+  try {
+    const { collectFinanceAlerts } = await import('./alerts.js');
+    const alerts = await collectFinanceAlerts(userId);
+    return events + alerts.length;
+  } catch {
+    return events;
+  }
+}
+
+async function sendFcm(token: string, title: string, message: string, href?: string, badge = 0): Promise<void> {
   const accessToken = await firebaseAccessToken();
   if (!accessToken) return;
   const projectId = String(process.env.FIREBASE_PROJECT_ID);
@@ -112,7 +144,9 @@ async function sendFcm(token: string, title: string, message: string, href?: str
       message: {
         token,
         notification: { title, body: message },
-        data: { href: href || '/', title, body: message },
+        data: { href: href || '/', title, body: message, badge: String(Math.max(0, badge)) },
+        android: { notification: { notificationCount: Math.max(0, badge) } },
+        apns: { payload: { aps: { badge: Math.max(0, badge), sound: 'default' } } },
       },
     }),
   });
@@ -130,11 +164,12 @@ async function sendPush(userId: number, title: string, message: string, href?: s
     FROM dbo.NotificationDevices
     WHERE userId = @userId
   `);
+  const badge = await unreadBadgeCount(userId).catch(() => 0);
   for (const row of devices.recordset || []) {
     const platform = String(row.platform || '');
     try {
       if ((platform === 'android' || platform === 'ios') && row.token) {
-        await sendFcm(String(row.token), title, message, href);
+        await sendFcm(String(row.token), title, message, href, badge);
       }
       if (platform === 'web' && row.endpoint && process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
         const webpush = await import('web-push');
@@ -148,7 +183,7 @@ async function sendPush(userId: number, title: string, message: string, href?: s
             endpoint: String(row.endpoint),
             keys: { p256dh: String(row.p256dh || ''), auth: String(row.auth || '') },
           },
-          JSON.stringify({ title, body: message, href: href || '/' })
+          JSON.stringify({ title, body: message, href: href || '/', badge })
         );
       }
     } catch (error) {

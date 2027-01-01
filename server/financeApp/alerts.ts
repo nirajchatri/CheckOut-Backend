@@ -1,4 +1,4 @@
-import type { Express, Request } from 'express';
+import type { Express, Request, Response } from 'express';
 import { getPool, sql } from './db.js';
 import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 import { loadUserPreferences } from './notifications.js';
@@ -319,7 +319,7 @@ export async function collectFinanceAlerts(userId: number): Promise<FinanceAlert
 }
 
 export function registerAlertRoutes(app: Express) {
-  app.get('/api/alerts', requireAuth, async (req, res) => {
+  const sendAlerts = async (req: Request, res: Response) => {
     try {
       const user = authUser(req);
       try {
@@ -334,5 +334,10 @@ export function registerAlertRoutes(app: Express) {
       const message = error instanceof Error ? error.message : 'Unable to load alerts.';
       return res.status(500).json({ ok: false, message });
     }
-  });
+  };
+
+  app.get('/api/alerts', requireAuth, sendAlerts);
+  // `finance` is already reserved from blueprint slug routing, so this alias stays reachable
+  // even if `/api/alerts` is intercepted by the workspace slug handler.
+  app.get('/api/finance/alerts', requireAuth, sendAlerts);
 }
