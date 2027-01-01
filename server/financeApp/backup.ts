@@ -3,8 +3,10 @@ import type { Express, Request } from 'express';
 import multer from 'multer';
 import JSZip from 'jszip';
 import { getPool, sql } from './db.js';
-import { backupBlobPath, getBlob, putBlob } from './blobStore.js';
+import { backupBlobPath, putBlob } from './blobStore.js';
 import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
+import { normalizeChatMessage, readChatFile, writeChatFile, type ChatSyncMessage } from './chatSync.js';
+import { collectBackupTables, restoreBackupTables, type ExportFile } from './backupTables.js';
 
 function authUser(req: Request): AuthUser {
   return withProfileScope((req as Request & { authUser: AuthUser }).authUser);
@@ -14,8 +16,6 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 80 * 1024 * 1024 },
 });
-
-type ExportFile = { path: string; label: string; rows: unknown[] };
 
 async function ensureBackupTables(pool: sql.ConnectionPool): Promise<void> {
   await pool.request().query(`
@@ -38,168 +38,52 @@ async function ensureBackupTables(pool: sql.ConnectionPool): Promise<void> {
   `);
 }
 
-async function queryRows(
-  pool: sql.ConnectionPool,
-  query: string,
-  userId: number,
-  userParam = 'userId'
-): Promise<Record<string, unknown>[]> {
-  const result = await pool.request().input(userParam, sql.Int, userId).query(query);
-  return (result.recordset || []) as Record<string, unknown>[];
-}
-
 async function collectUserBackup(pool: sql.ConnectionPool, userId: number): Promise<{
   files: ExportFile[];
   counts: Record<string, number>;
 }> {
-  const accountIds = (
-    await queryRows(pool, `SELECT CONVERT(NVARCHAR(64), id) AS id FROM dbo.Accounts WHERE userId = @userId`, userId)
-  ).map((r) => String(r.id));
+  const files = await collectBackupTables(pool, userId);
 
-  const files: ExportFile[] = [];
-
-  const push = (path: string, label: string, rows: unknown[]) => {
-    files.push({ path, label, rows });
-  };
-
-  push(
-    'data/accounts.json',
-    'Accounts',
-    await queryRows(pool, `SELECT * FROM dbo.Accounts WHERE userId = @userId`, userId)
-  );
-  push(
-    'data/account-groups.json',
-    'Account Groups',
-    await queryRows(pool, `SELECT * FROM dbo.AccountGroups WHERE userId = @userId`, userId)
-  );
-  push(
-    'data/account-groupings.json',
-    'Account Groupings',
-    await queryRows(pool, `SELECT * FROM dbo.AccountGroupings WHERE userId = @userId`, userId)
-  );
-
-  if (accountIds.length > 0) {
-    const req = pool.request();
-    accountIds.forEach((id, i) => req.input(`a${i}`, sql.NVarChar(64), id));
-    const inList = accountIds.map((_, i) => `@a${i}`).join(',');
-    const bal = await req.query(`
-      SELECT * FROM dbo.Balances
-      WHERE CONVERT(NVARCHAR(64), accountId) IN (${inList})
-    `);
-    push('data/balances.json', 'Balances', bal.recordset || []);
-  } else {
-    push('data/balances.json', 'Balances', []);
+  try {
+    const securities = await pool.request().query(`SELECT * FROM dbo.Securities`);
+    files.push({ path: 'reference/securities.json', label: 'Securities', rows: securities.recordset || [] });
+  } catch (error) {
+    console.error('[backup] failed to collect Securities', error);
   }
 
-  push(
-    'data/payees.json',
-    'Payees',
-    await queryRows(pool, `SELECT * FROM dbo.Payees WHERE user_id = @userId`, userId)
-  );
-  push(
-    'data/payee-aliases.json',
-    'Payee Aliases',
-    await queryRows(pool, `SELECT * FROM dbo.PayeeAliases WHERE user_id = @userId`, userId)
-  );
-  push(
-    'data/payee-tags.json',
-    'Payee Tags',
-    await queryRows(pool, `SELECT * FROM dbo.PayeeTags WHERE user_id = @userId`, userId)
-  );
-  push(
-    'data/payee-ignored-names.json',
-    'Payee Ignored Names',
-    await queryRows(pool, `SELECT * FROM dbo.PayeeIgnoredNames WHERE userId = @userId`, userId)
-  );
-  push(
-    'data/payee-settings.json',
-    'Payee Settings',
-    await queryRows(pool, `SELECT * FROM dbo.PayeeSettings WHERE user_id = @userId`, userId)
-  );
-  push(
-    'data/tags.json',
-    'Tags',
-    await queryRows(pool, `SELECT * FROM dbo.Tags WHERE user_id = @userId`, userId)
-  );
-  push(
-    'data/tag-reminders.json',
-    'Tag Reminders',
-    await queryRows(pool, `SELECT * FROM dbo.TagReminders WHERE userId = @userId`, userId)
-  );
-  push(
-    'data/categories.json',
-    'Categories',
-    await queryRows(pool, `SELECT * FROM dbo.Categories WHERE userId = @userId`, userId)
-  );
-  push(
-    'data/app-user-categories.json',
-    'App User Categories',
-    await queryRows(pool, `SELECT * FROM dbo.AppUserCategories WHERE user_id = @userId`, userId)
-  );
-  push(
-    'data/users-currencies.json',
-    'Users Currencies',
-    await queryRows(pool, `SELECT * FROM dbo.AppUserCurrencies WHERE user_id = @userId`, userId)
-  );
-  push(
-    'data/user-settings.json',
-    'User Settings',
-    await queryRows(pool, `SELECT * FROM dbo.UserSettings WHERE userId = @userId`, userId)
-  );
-  push(
-    'data/user-appearance.json',
-    'User Appearance',
-    await queryRows(pool, `SELECT * FROM dbo.UserAppearance WHERE user_id = @userId`, userId)
-  );
-  push(
-    'data/user-themes.json',
-    'User Themes',
-    await queryRows(pool, `SELECT * FROM dbo.UserThemes WHERE user_id = @userId`, userId)
-  );
-  push(
-    'data/bank-data-provider-connections.json',
-    'Bank Connections',
-    await queryRows(pool, `SELECT * FROM dbo.BankDataProviderConnections WHERE userId = @userId`, userId)
-  );
-  push(
-    'data/budget-plans.json',
-    'Budget Plans',
-    await queryRows(pool, `SELECT * FROM dbo.BudgetPlans WHERE userId = @userId`, userId)
-  );
-  push(
-    'data/goals.json',
-    'Goals',
-    await queryRows(pool, `SELECT * FROM dbo.Goals WHERE userId = @userId`, userId)
-  );
-  push(
-    'data/notifications.json',
-    'Notifications',
-    await queryRows(pool, `SELECT * FROM dbo.Notifications WHERE userId = @userId`, userId)
-  );
-  push(
-    'data/resource-shares.json',
-    'Resource Shares',
-    await queryRows(
-      pool,
-      `SELECT * FROM dbo.ResourceShares WHERE ownerUserId = @userId OR sharedWithUserId = @userId`,
-      userId
-    )
-  );
-  push(
-    'data/share-invitations.json',
-    'Share Invitations',
-    await queryRows(pool, `SELECT * FROM dbo.ShareInvitations WHERE ownerUserId = @userId`, userId)
-  );
-  push(
-    'data/portfolios.json',
-    'Portfolios',
-    await queryRows(pool, `SELECT * FROM dbo.Portfolios WHERE userId = @userId`, userId)
-  );
+  try {
+    const chat = await readChatFile(userId);
+    files.push({ path: 'data/agent-chat.json', label: 'Agent Chat', rows: chat.messages });
+  } catch (error) {
+    console.error('[backup] failed to collect Agent Chat', error);
+    files.push({ path: 'data/agent-chat.json', label: 'Agent Chat', rows: [] });
+  }
 
-  const securities = await pool.request().query(`SELECT * FROM dbo.Securities`);
-  push('reference/securities.json', 'Securities', securities.recordset || []);
+  try {
+    const profile = await pool.request().input('userId', sql.Int, userId).query(`
+      SELECT id, username, firstName, lastName, middleName, avatar, mobile, defaultCategoryId, totalBalance, createdAt
+      FROM dbo.Users
+      WHERE id = @userId
+    `);
+    files.push({ path: 'data/profile.json', label: 'Profile', rows: profile.recordset || [] });
+  } catch (error) {
+    console.error('[backup] failed to collect Profile', error);
+    files.push({ path: 'data/profile.json', label: 'Profile', rows: [] });
+  }
 
-  // Friendly labels matching restore UI
+  try {
+    const household = await pool.request().input('userId', sql.Int, userId).query(`
+      SELECT id, username, firstName, lastName, middleName, avatar, mobile, createdAt
+      FROM dbo.Users
+      WHERE createdByUserId = @userId
+      ORDER BY id
+    `);
+    files.push({ path: 'data/household-users.json', label: 'Household Users', rows: household.recordset || [] });
+  } catch (error) {
+    console.error('[backup] failed to collect Household Users', error);
+    files.push({ path: 'data/household-users.json', label: 'Household Users', rows: [] });
+  }
+
   const counts: Record<string, number> = {};
   for (const f of files) {
     if (f.path.startsWith('reference/')) continue;
@@ -209,6 +93,79 @@ async function collectUserBackup(pool: sql.ConnectionPool, userId: number): Prom
   return { files, counts };
 }
 
+function parseJsonArray(raw: string | undefined): Record<string, unknown>[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+async function restoreProfileAndHousehold(
+  pool: sql.ConnectionPool,
+  userId: number,
+  files: Map<string, string>
+): Promise<Record<string, number>> {
+  const restored: Record<string, number> = {};
+  const profileRows = parseJsonArray(files.get('data/profile.json'));
+  if (profileRows.length) {
+    const row = profileRows[0];
+    await pool
+      .request()
+      .input('userId', sql.Int, userId)
+      .input('firstName', sql.NVarChar(120), row.firstName != null ? String(row.firstName) : null)
+      .input('lastName', sql.NVarChar(120), row.lastName != null ? String(row.lastName) : null)
+      .input('middleName', sql.NVarChar(120), row.middleName != null ? String(row.middleName) : null)
+      .input('avatar', sql.NVarChar(sql.MAX), row.avatar != null ? String(row.avatar) : null)
+      .input(
+        'defaultCategoryId',
+        sql.UniqueIdentifier,
+        row.defaultCategoryId ? String(row.defaultCategoryId).replace(/[{}]/g, '') : null
+      )
+      .input('totalBalance', sql.Int, Number.isFinite(Number(row.totalBalance)) ? Number(row.totalBalance) : 0)
+      .query(`
+        UPDATE dbo.Users
+        SET firstName = @firstName,
+            lastName = @lastName,
+            middleName = @middleName,
+            avatar = @avatar,
+            defaultCategoryId = @defaultCategoryId,
+            totalBalance = @totalBalance
+        WHERE id = @userId
+      `);
+    restored.Profile = 1;
+  }
+
+  const household = parseJsonArray(files.get('data/household-users.json'));
+  let householdRestored = 0;
+  for (const row of household) {
+    const memberId = Number(row.id);
+    if (!Number.isFinite(memberId) || memberId <= 0) continue;
+    const result = await pool
+      .request()
+      .input('userId', sql.Int, userId)
+      .input('memberId', sql.Int, memberId)
+      .input('firstName', sql.NVarChar(120), row.firstName != null ? String(row.firstName) : null)
+      .input('lastName', sql.NVarChar(120), row.lastName != null ? String(row.lastName) : null)
+      .input('middleName', sql.NVarChar(120), row.middleName != null ? String(row.middleName) : null)
+      .input('avatar', sql.NVarChar(sql.MAX), row.avatar != null ? String(row.avatar) : null)
+      .query(`
+        UPDATE dbo.Users
+        SET firstName = @firstName,
+            lastName = @lastName,
+            middleName = @middleName,
+            avatar = @avatar
+        WHERE id = @memberId AND createdByUserId = @userId
+      `);
+    if (Number(result.rowsAffected?.[0] || 0) > 0) householdRestored += 1;
+  }
+  if (files.has('data/household-users.json')) restored['Household Users'] = householdRestored;
+
+  return restored;
+}
+
 async function buildZipBuffer(
   userId: number,
   files: ExportFile[],
@@ -216,7 +173,7 @@ async function buildZipBuffer(
 ): Promise<Buffer> {
   const zip = new JSZip();
   const manifest = {
-    version: 1,
+    version: 2,
     format: 'checkout-backup',
     createdAt: new Date().toISOString(),
     userId,
@@ -271,432 +228,29 @@ async function saveAutoBackup(
   await pruneAutoBackups(pool, userId);
 }
 
-function parseJsonArray(raw: string | undefined): Record<string, unknown>[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
 async function restoreCore(
   pool: sql.ConnectionPool,
   userId: number,
   files: Map<string, string>
 ): Promise<Record<string, number>> {
-  const restored: Record<string, number> = {};
-  const tx = new sql.Transaction(pool);
-  await tx.begin();
-  try {
-    const run = async (q: string, inputs?: Array<{ name: string; type: unknown; value: unknown }>) => {
-      const req = new sql.Request(tx);
-      for (const input of inputs || []) {
-        // mssql accepts ISqlType factories such as sql.Int / sql.NVarChar(...)
-        req.input(input.name, input.type as never, input.value);
-      }
-      return req.query(q);
-    };
-
-    // Wipe user-owned rows in FK-safe-ish order
-    await run(`DELETE FROM dbo.PayeeTags WHERE user_id = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.PayeeAliases WHERE user_id = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.PayeeIgnoredNames WHERE userId = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.PayeeSettings WHERE user_id = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.Payees WHERE user_id = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.TagReminders WHERE userId = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.Tags WHERE user_id = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(
-      `DELETE FROM dbo.Balances WHERE accountId IN (SELECT id FROM dbo.Accounts WHERE userId = @userId)`,
-      [{ name: 'userId', type: sql.Int, value: userId }]
-    );
-    await run(`DELETE FROM dbo.AccountGroupings WHERE userId = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.Accounts WHERE userId = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.AccountGroups WHERE userId = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.Categories WHERE userId = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.AppUserCategories WHERE user_id = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.AppUserCurrencies WHERE user_id = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.UserThemes WHERE user_id = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-    await run(`DELETE FROM dbo.UserAppearance WHERE user_id = @userId`, [
-      { name: 'userId', type: sql.Int, value: userId },
-    ]);
-
-    // Restore account groups
-    const groups = parseJsonArray(files.get('data/account-groups.json'));
-    for (const row of groups) {
-      await run(
-        `INSERT INTO dbo.AccountGroups (id, userId, name, createdAt, updatedAt, parentGroupId, bankDataProviderConnectionId, logoDomain, logoInitials, logoColor, logoIcon, logoImageId)
-         VALUES (@id, @userId, @name, ISNULL(@createdAt, SYSDATETIME()), ISNULL(@updatedAt, SYSDATETIME()), @parentGroupId, @bankDataProviderConnectionId, @logoDomain, @logoInitials, @logoColor, @logoIcon, @logoImageId)`,
-        [
-          { name: 'id', type: sql.UniqueIdentifier, value: row.id },
-          { name: 'userId', type: sql.Int, value: userId },
-          { name: 'name', type: sql.NVarChar(255), value: String(row.name || 'Group') },
-          { name: 'createdAt', type: sql.DateTime2, value: row.createdAt ? new Date(String(row.createdAt)) : null },
-          { name: 'updatedAt', type: sql.DateTime2, value: row.updatedAt ? new Date(String(row.updatedAt)) : null },
-          { name: 'parentGroupId', type: sql.UniqueIdentifier, value: row.parentGroupId || null },
-          {
-            name: 'bankDataProviderConnectionId',
-            type: sql.UniqueIdentifier,
-            value: row.bankDataProviderConnectionId || null,
-          },
-          { name: 'logoDomain', type: sql.NVarChar(255), value: row.logoDomain ?? null },
-          { name: 'logoInitials', type: sql.NVarChar(16), value: row.logoInitials ?? null },
-          { name: 'logoColor', type: sql.NVarChar(32), value: row.logoColor ?? null },
-          { name: 'logoIcon', type: sql.NVarChar(64), value: row.logoIcon ?? null },
-          { name: 'logoImageId', type: sql.UniqueIdentifier, value: row.logoImageId || null },
-        ]
-      );
+  const restored = await restoreBackupTables(pool, userId, files);
+  Object.assign(restored, await restoreProfileAndHousehold(pool, userId, files));
+  const chatRaw = files.get('data/agent-chat.json');
+  if (chatRaw) {
+    try {
+      const parsed = JSON.parse(chatRaw);
+      const messages = (Array.isArray(parsed) ? parsed : [])
+        .map(normalizeChatMessage)
+        .filter((row): row is ChatSyncMessage => Boolean(row));
+      await writeChatFile(userId, messages);
+      restored['Agent Chat'] = messages.length;
+    } catch (error) {
+      console.error('[backup] failed to restore Agent Chat', error);
     }
-    restored['Account Groups'] = groups.length;
-
-    // Restore accounts
-    const accounts = parseJsonArray(files.get('data/accounts.json'));
-    for (const row of accounts) {
-      await run(
-        `INSERT INTO dbo.Accounts (
-           id, userId, name, currentBalance, creditLimit, refCurrentBalance, refCreditLimit,
-           initialBalance, refInitialBalance, externalId, externalData, type, accountCategory,
-           currencyCode, status, excludeFromStats, bankDataProviderConnectionId,
-           logoDomain, logoInitials, logoColor, logoIcon, logoImageId, defaultPaymentType,
-           seamBalance, externalUrl, purchasePrice, otherPurchaseCosts, purchaseDate
-         ) VALUES (
-           @id, @userId, @name, @currentBalance, @creditLimit, @refCurrentBalance, @refCreditLimit,
-           @initialBalance, @refInitialBalance, @externalId, @externalData, @type, @accountCategory,
-           @currencyCode, @status, @excludeFromStats, @bankDataProviderConnectionId,
-           @logoDomain, @logoInitials, @logoColor, @logoIcon, @logoImageId, @defaultPaymentType,
-           @seamBalance, @externalUrl, @purchasePrice, @otherPurchaseCosts, @purchaseDate
-         )`,
-        [
-          { name: 'id', type: sql.UniqueIdentifier, value: row.id },
-          { name: 'userId', type: sql.Int, value: userId },
-          { name: 'name', type: sql.NVarChar(255), value: String(row.name || 'Account') },
-          { name: 'currentBalance', type: sql.Decimal(18, 4), value: Number(row.currentBalance || 0) },
-          { name: 'creditLimit', type: sql.Decimal(18, 4), value: Number(row.creditLimit || 0) },
-          { name: 'refCurrentBalance', type: sql.Decimal(18, 4), value: Number(row.refCurrentBalance ?? row.currentBalance ?? 0) },
-          { name: 'refCreditLimit', type: sql.Decimal(18, 4), value: Number(row.refCreditLimit ?? row.creditLimit ?? 0) },
-          { name: 'initialBalance', type: sql.Decimal(18, 4), value: Number(row.initialBalance || 0) },
-          { name: 'refInitialBalance', type: sql.Decimal(18, 4), value: Number(row.refInitialBalance ?? row.initialBalance ?? 0) },
-          { name: 'externalId', type: sql.NVarChar(255), value: row.externalId ?? null },
-          { name: 'externalData', type: sql.NVarChar(sql.MAX), value: row.externalData != null ? String(row.externalData) : null },
-          { name: 'type', type: sql.NVarChar(255), value: String(row.type || 'checking') },
-          { name: 'accountCategory', type: sql.NVarChar(255), value: String(row.accountCategory || 'bank') },
-          { name: 'currencyCode', type: sql.NVarChar(16), value: String(row.currencyCode || 'INR') },
-          { name: 'status', type: sql.NVarChar(64), value: String(row.status || 'active') },
-          { name: 'excludeFromStats', type: sql.Bit, value: row.excludeFromStats ? 1 : 0 },
-          {
-            name: 'bankDataProviderConnectionId',
-            type: sql.UniqueIdentifier,
-            value: row.bankDataProviderConnectionId || null,
-          },
-          { name: 'logoDomain', type: sql.NVarChar(255), value: row.logoDomain ?? null },
-          { name: 'logoInitials', type: sql.NVarChar(16), value: row.logoInitials ?? null },
-          { name: 'logoColor', type: sql.NVarChar(32), value: row.logoColor ?? null },
-          { name: 'logoIcon', type: sql.NVarChar(64), value: row.logoIcon ?? null },
-          { name: 'logoImageId', type: sql.UniqueIdentifier, value: row.logoImageId || null },
-          { name: 'defaultPaymentType', type: sql.NVarChar(64), value: String(row.defaultPaymentType || 'none') },
-          { name: 'seamBalance', type: sql.Decimal(18, 4), value: Number(row.seamBalance || 0) },
-          { name: 'externalUrl', type: sql.NVarChar(2048), value: row.externalUrl ?? null },
-          { name: 'purchasePrice', type: sql.Decimal(18, 4), value: row.purchasePrice != null ? Number(row.purchasePrice) : null },
-          { name: 'otherPurchaseCosts', type: sql.Decimal(18, 4), value: row.otherPurchaseCosts != null ? Number(row.otherPurchaseCosts) : null },
-          { name: 'purchaseDate', type: sql.Date, value: row.purchaseDate ? new Date(String(row.purchaseDate)) : null },
-        ]
-      );
-    }
-    restored.Accounts = accounts.length;
-
-    const groupings = parseJsonArray(files.get('data/account-groupings.json'));
-    for (const row of groupings) {
-      await run(
-        `INSERT INTO dbo.AccountGroupings (id, userId, accountId, groupId, createdAt, updatedAt)
-         VALUES (@id, @userId, @accountId, @groupId, ISNULL(@createdAt, SYSDATETIME()), ISNULL(@updatedAt, SYSDATETIME()))`,
-        [
-          { name: 'id', type: sql.UniqueIdentifier, value: row.id },
-          { name: 'userId', type: sql.Int, value: userId },
-          { name: 'accountId', type: sql.UniqueIdentifier, value: row.accountId },
-          { name: 'groupId', type: sql.UniqueIdentifier, value: row.groupId },
-          { name: 'createdAt', type: sql.DateTime2, value: row.createdAt ? new Date(String(row.createdAt)) : null },
-          { name: 'updatedAt', type: sql.DateTime2, value: row.updatedAt ? new Date(String(row.updatedAt)) : null },
-        ]
-      );
-    }
-    restored['Account Groupings'] = groupings.length;
-
-    const balances = parseJsonArray(files.get('data/balances.json'));
-    for (const row of balances) {
-      await run(
-        `INSERT INTO dbo.Balances (id, accountId, date, amount, createdAt, updatedAt)
-         VALUES (@id, @accountId, @date, @amount, ISNULL(@createdAt, SYSDATETIME()), ISNULL(@updatedAt, SYSDATETIME()))`,
-        [
-          { name: 'id', type: sql.UniqueIdentifier, value: row.id },
-          { name: 'accountId', type: sql.UniqueIdentifier, value: row.accountId },
-          { name: 'date', type: sql.DateTime2, value: row.date ? new Date(String(row.date)) : new Date() },
-          { name: 'amount', type: sql.Decimal(18, 4), value: Number(row.amount || 0) },
-          { name: 'createdAt', type: sql.DateTime2, value: row.createdAt ? new Date(String(row.createdAt)) : null },
-          { name: 'updatedAt', type: sql.DateTime2, value: row.updatedAt ? new Date(String(row.updatedAt)) : null },
-        ]
-      );
-    }
-    restored.Balances = balances.length;
-
-    const tags = parseJsonArray(files.get('data/tags.json'));
-    for (const row of tags) {
-      await run(
-        `INSERT INTO dbo.Tags (user_id, id, name, description, color, icon, reminders_json, sort_order, created_at, updated_at)
-         VALUES (@userId, @id, @name, @description, @color, @icon, @reminders, @sortOrder, SYSDATETIME(), SYSDATETIME())`,
-        [
-          { name: 'userId', type: sql.Int, value: userId },
-          { name: 'id', type: sql.NVarChar(64), value: String(row.id) },
-          { name: 'name', type: sql.NVarChar(120), value: String(row.name || 'Tag') },
-          { name: 'description', type: sql.NVarChar(500), value: String(row.description || '') },
-          { name: 'color', type: sql.NVarChar(16), value: String(row.color || '#64748b') },
-          { name: 'icon', type: sql.NVarChar(32), value: String(row.icon || 'tag') },
-          {
-            name: 'reminders',
-            type: sql.NVarChar(sql.MAX),
-            value:
-              typeof row.reminders_json === 'string'
-                ? row.reminders_json
-                : JSON.stringify(row.reminders_json ?? row.reminders ?? []),
-          },
-          { name: 'sortOrder', type: sql.Int, value: Number(row.sort_order ?? row.sortOrder ?? 0) },
-        ]
-      );
-    }
-    restored.Tags = tags.length;
-
-    const payees = parseJsonArray(files.get('data/payees.json'));
-    for (const row of payees) {
-      await run(
-        `INSERT INTO dbo.Payees (
-           user_id, id, name, logo_mode, custom_logo_json, category_id, ai_mode,
-           location_label, location_lat, location_lng, tx_count, net_flow, sort_order, created_at, updated_at
-         ) VALUES (
-           @userId, @id, @name, @logoMode, @customLogo, @categoryId, @aiMode,
-           @locationLabel, @lat, @lng, @txCount, @netFlow, @sortOrder, SYSDATETIME(), SYSDATETIME()
-         )`,
-        [
-          { name: 'userId', type: sql.Int, value: userId },
-          { name: 'id', type: sql.NVarChar(64), value: String(row.id) },
-          { name: 'name', type: sql.NVarChar(200), value: String(row.name || 'Payee') },
-          { name: 'logoMode', type: sql.NVarChar(32), value: String(row.logo_mode || row.logoMode || 'automatic') },
-          {
-            name: 'customLogo',
-            type: sql.NVarChar(sql.MAX),
-            value:
-              row.custom_logo_json != null
-                ? typeof row.custom_logo_json === 'string'
-                  ? row.custom_logo_json
-                  : JSON.stringify(row.custom_logo_json)
-                : null,
-          },
-          { name: 'categoryId', type: sql.NVarChar(64), value: row.category_id ?? row.categoryId ?? null },
-          { name: 'aiMode', type: sql.NVarChar(32), value: String(row.ai_mode || row.aiMode || 'hint') },
-          { name: 'locationLabel', type: sql.NVarChar(sql.MAX), value: row.location_label ?? row.locationLabel ?? null },
-          { name: 'lat', type: sql.Float, value: row.location_lat ?? row.locationLat ?? null },
-          { name: 'lng', type: sql.Float, value: row.location_lng ?? row.locationLng ?? null },
-          { name: 'txCount', type: sql.Int, value: Number(row.tx_count ?? row.txCount ?? 0) },
-          { name: 'netFlow', type: sql.Float, value: Number(row.net_flow ?? row.netFlow ?? 0) },
-          { name: 'sortOrder', type: sql.Int, value: Number(row.sort_order ?? row.sortOrder ?? 0) },
-        ]
-      );
-    }
-    restored.Payees = payees.length;
-
-    const aliases = parseJsonArray(files.get('data/payee-aliases.json'));
-    for (const row of aliases) {
-      await run(
-        `INSERT INTO dbo.PayeeAliases (user_id, payee_id, alias) VALUES (@userId, @payeeId, @alias)`,
-        [
-          { name: 'userId', type: sql.Int, value: userId },
-          { name: 'payeeId', type: sql.NVarChar(64), value: String(row.payee_id || row.payeeId) },
-          { name: 'alias', type: sql.NVarChar(200), value: String(row.alias || '') },
-        ]
-      );
-    }
-    restored['Payee Aliases'] = aliases.length;
-
-    const payeeTags = parseJsonArray(files.get('data/payee-tags.json'));
-    for (const row of payeeTags) {
-      await run(
-        `INSERT INTO dbo.PayeeTags (user_id, payee_id, tag_id) VALUES (@userId, @payeeId, @tagId)`,
-        [
-          { name: 'userId', type: sql.Int, value: userId },
-          { name: 'payeeId', type: sql.NVarChar(64), value: String(row.payee_id || row.payeeId) },
-          { name: 'tagId', type: sql.NVarChar(64), value: String(row.tag_id || row.tagId) },
-        ]
-      );
-    }
-    restored['Payee Tags'] = payeeTags.length;
-
-    const ignored = parseJsonArray(files.get('data/payee-ignored-names.json'));
-    for (const row of ignored) {
-      await run(
-        `INSERT INTO dbo.PayeeIgnoredNames (id, userId, normalizedName, rawSample, createdAt)
-         VALUES (ISNULL(@id, NEWID()), @userId, @normalizedName, @rawSample, ISNULL(@createdAt, SYSDATETIME()))`,
-        [
-          { name: 'id', type: sql.UniqueIdentifier, value: row.id || null },
-          { name: 'userId', type: sql.Int, value: userId },
-          { name: 'normalizedName', type: sql.NVarChar(255), value: String(row.normalizedName || '') },
-          { name: 'rawSample', type: sql.NVarChar(255), value: row.rawSample ?? null },
-          { name: 'createdAt', type: sql.DateTime2, value: row.createdAt ? new Date(String(row.createdAt)) : null },
-        ]
-      );
-    }
-    restored['Payee Ignored Names'] = ignored.length;
-
-    const categories = parseJsonArray(files.get('data/categories.json'));
-    for (const row of categories) {
-      await run(
-        `INSERT INTO dbo.Categories (
-           id, userId, name, color, type, icon, [key], parentId, applyDefaultTagsOnAiCategorization
-         ) VALUES (
-           @id, @userId, @name, @color, @type, @icon, @key, @parentId, @applyDefaultTags
-         )`,
-        [
-          { name: 'id', type: sql.UniqueIdentifier, value: row.id },
-          { name: 'userId', type: sql.Int, value: userId },
-          { name: 'name', type: sql.NVarChar(255), value: String(row.name || 'Category') },
-          { name: 'color', type: sql.NVarChar(32), value: String(row.color || '#64748b') },
-          { name: 'type', type: sql.NVarChar(64), value: String(row.type || 'expense') },
-          { name: 'icon', type: sql.NVarChar(64), value: row.icon ?? null },
-          { name: 'key', type: sql.NVarChar(64), value: row.key ?? null },
-          { name: 'parentId', type: sql.UniqueIdentifier, value: row.parentId || null },
-          {
-            name: 'applyDefaultTags',
-            type: sql.Bit,
-            value:
-              row.applyDefaultTagsOnAiCategorization === undefined ||
-              row.applyDefaultTagsOnAiCategorization === null
-                ? 1
-                : row.applyDefaultTagsOnAiCategorization
-                  ? 1
-                  : 0,
-          },
-        ]
-      );
-    }
-    restored.Categories = categories.length;
-
-    const appCats = parseJsonArray(files.get('data/app-user-categories.json'));
-    if (appCats[0]) {
-      const json =
-        typeof appCats[0].categories_json === 'string'
-          ? appCats[0].categories_json
-          : JSON.stringify(appCats[0].categories_json || []);
-      await run(
-        `INSERT INTO dbo.AppUserCategories (user_id, categories_json, updated_at)
-         VALUES (@userId, @json, SYSDATETIME())`,
-        [
-          { name: 'userId', type: sql.Int, value: userId },
-          { name: 'json', type: sql.NVarChar(sql.MAX), value: json },
-        ]
-      );
-      try {
-        restored.Categories = Math.max(restored.Categories || 0, JSON.parse(String(json)).length || 0);
-      } catch {
-        // keep
-      }
-    }
-
-    const currencies = parseJsonArray(files.get('data/users-currencies.json'));
-    if (currencies[0]) {
-      const json =
-        typeof currencies[0].currencies_json === 'string'
-          ? currencies[0].currencies_json
-          : JSON.stringify(currencies[0].currencies_json || []);
-      await run(
-        `INSERT INTO dbo.AppUserCurrencies (user_id, base_code, currencies_json, updated_at)
-         VALUES (@userId, @base, @json, SYSDATETIME())`,
-        [
-          { name: 'userId', type: sql.Int, value: userId },
-          { name: 'base', type: sql.NVarChar(16), value: String(currencies[0].base_code || 'INR') },
-          { name: 'json', type: sql.NVarChar(sql.MAX), value: json },
-        ]
-      );
-      try {
-        restored['Users Currencies'] = JSON.parse(String(json)).length || 0;
-      } catch {
-        restored['Users Currencies'] = 1;
-      }
-    }
-
-    const appearance = parseJsonArray(files.get('data/user-appearance.json'));
-    if (appearance[0]) {
-      await run(
-        `INSERT INTO dbo.UserAppearance (user_id, prefs_json, updated_at)
-         VALUES (@userId, @prefs, SYSDATETIME())`,
-        [
-          { name: 'userId', type: sql.Int, value: userId },
-          {
-            name: 'prefs',
-            type: sql.NVarChar(sql.MAX),
-            value:
-              typeof appearance[0].prefs_json === 'string'
-                ? appearance[0].prefs_json
-                : JSON.stringify(appearance[0].prefs_json || {}),
-          },
-        ]
-      );
-    }
-
-    const settings = parseJsonArray(files.get('data/user-settings.json'));
-    if (settings[0]) {
-      await run(
-        `MERGE dbo.UserSettings AS t
-         USING (SELECT @userId AS userId) AS s ON t.userId = s.userId
-         WHEN MATCHED THEN UPDATE SET settings = @settings, updatedAt = SYSDATETIME()
-         WHEN NOT MATCHED THEN INSERT (userId, settings, createdAt, updatedAt)
-           VALUES (@userId, @settings, SYSDATETIME(), SYSDATETIME());`,
-        [
-          { name: 'userId', type: sql.Int, value: userId },
-          {
-            name: 'settings',
-            type: sql.NVarChar(sql.MAX),
-            value:
-              typeof settings[0].settings === 'string'
-                ? settings[0].settings
-                : JSON.stringify(settings[0].settings || {}),
-          },
-        ]
-      );
-    }
-
-    await tx.commit();
-    return restored;
-  } catch (error) {
-    await tx.rollback();
-    throw error;
   }
+  return restored;
 }
+
 
 export function registerBackupRoutes(app: Express) {
   app.get('/api/backup/automatic', requireAuth, async (req, res) => {
