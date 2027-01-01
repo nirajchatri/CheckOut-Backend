@@ -3,6 +3,21 @@ import type { Express, Request } from 'express';
 import { getPool, sql } from './db.js';
 import { requireAuth, withProfileScope, type AuthUser } from './auth.js';
 
+async function sendInviteNotice(opts: {
+  inviteId: string;
+  inviteeUserId: number | null;
+  inviteeEmail: string;
+  ownerName: string;
+  resourceLabel: string;
+}) {
+  try {
+    const { notifyInvitation } = await import('./notificationDispatch.js');
+    await notifyInvitation(opts);
+  } catch (error) {
+    console.error('[invite-notify]', error instanceof Error ? error.message : error);
+  }
+}
+
 function authUser(req: Request): AuthUser {
   return withProfileScope((req as Request & { authUser: AuthUser }).authUser);
 }
@@ -248,6 +263,13 @@ export function registerSharingRoutes(app: Express) {
 
       const row = inserted.recordset?.[0];
       const parsed = parsePolicy(row?.policy);
+      void sendInviteNotice({
+        inviteId: String(row.id),
+        inviteeUserId,
+        inviteeEmail: email,
+        ownerName: user.fullName || 'A CheckOut.pe user',
+        resourceLabel: 'their household',
+      });
       return res.json({
         ok: true,
         invite: {
@@ -359,6 +381,14 @@ export function registerSharingRoutes(app: Express) {
             0, N'[]', SYSDATETIME(), SYSDATETIME()
           )
         `);
+      const inviteeUserId = invitee.recordset?.[0]?.id != null ? Number(invitee.recordset[0].id) : null;
+      void sendInviteNotice({
+        inviteId: String(inserted.recordset[0].id),
+        inviteeUserId,
+        inviteeEmail: email,
+        ownerName: authUser(req).fullName || 'A CheckOut.pe user',
+        resourceLabel: 'a shared account',
+      });
       return res.json({ ok: true, invite: mapInvite(inserted.recordset[0]) });
     } catch (error) {
       return res.status(500).json(fail(error, 'Unable to save invite.'));

@@ -3,6 +3,16 @@ import type { Express, Request, Response, NextFunction } from 'express';
 import { ensureAuthTables, getPool, getReadPool, sql } from './db.js';
 import { getRedis, redisSessionKey } from './redisSessions.js';
 import { nextUserId } from './scaleSchema.js';
+import { sendSms, smsConfigured } from './smsSend.js';
+
+async function sendWelcomeSafe(userId: number, extras?: { email?: string | null; mobile?: string | null; fullName?: string }) {
+  try {
+    const { notifyWelcome } = await import('./notificationDispatch.js');
+    await notifyWelcome(userId, extras);
+  } catch (error) {
+    console.error('[welcome]', error instanceof Error ? error.message : error);
+  }
+}
 
 const SESSION_COOKIE = 'checkout_app_session';
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -919,11 +929,13 @@ export function registerAuthRoutes(app: Express) {
         return res.status(500).json({ ok: false, message: 'Unable to create account.' });
       }
 
+      const user = mapUser(row);
+      void sendWelcomeSafe(user.id, { email: user.email, mobile: user.mobile, fullName: user.fullName });
       const { sessionToken, deviceToken } = await issueSession(req, res, Number(row.id));
       return res.json({
         ok: true,
         message: 'Account created successfully.',
-        user: mapUser(row),
+        user,
         sessionToken,
         deviceToken,
       });
@@ -957,21 +969,30 @@ export function registerAuthRoutes(app: Express) {
         `);
 
       const existing = await findUserByMobile(pool, mobile);
+      const sms = await sendSms(mobile, `Your CheckOut.pe OTP is ${otpCode}. Valid for 10 minutes.`, 'otp');
       const payload: Record<string, unknown> = {
         ok: true,
-        message: `OTP sent to +91 ${mobile}. Valid for 10 minutes.`,
+        message: sms.sent
+          ? `OTP sent to +91 ${mobile}. Valid for 10 minutes.`
+          : `OTP requested for +91 ${mobile}. Valid for 10 minutes.`,
         isNewUser: !existing,
       };
 
       const returnOtp =
         String(process.env.AUTH_DEV_RETURN_OTP || '').toLowerCase() === 'true' ||
-        process.env.NODE_ENV !== 'production';
+        (process.env.NODE_ENV !== 'production' && !smsConfigured());
       if (returnOtp) {
         payload.otp = otpCode;
-        payload.devHint = 'SMS gateway not configured — OTP returned for development.';
+        payload.devHint = sms.sent
+          ? 'Development OTP included in this response.'
+          : 'SMS gateway not configured — OTP returned for development.';
       }
-
-      console.log(`[auth] OTP for +91 ${mobile}: ${otpCode}`);
+      if (!sms.sent && process.env.NODE_ENV === 'production' && smsConfigured()) {
+        return res.status(502).json({ ok: false, message: 'Unable to send OTP SMS. Try again.' });
+      }
+      if (!sms.sent && process.env.NODE_ENV !== 'production') {
+        console.log('[auth] OTP requested; SMS not sent.');
+      }
       return res.json(payload);
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to send OTP.';
@@ -1016,6 +1037,7 @@ export function registerAuthRoutes(app: Express) {
       `);
 
       let row = await findUserByMobile(pool, mobile);
+      const createdNow = !row;
       if (!row) {
         const { firstName, lastName } = splitName(fullName || `User ${mobile.slice(-4)}`);
         row = await insertUser(pool, {
@@ -1041,11 +1063,15 @@ export function registerAuthRoutes(app: Express) {
         return res.status(500).json({ ok: false, message: 'Unable to create or load user.' });
       }
 
+      const user = mapUser(row);
+      if (createdNow) {
+        void sendWelcomeSafe(user.id, { email: user.email, mobile: user.mobile, fullName: user.fullName });
+      }
       const { sessionToken, deviceToken } = await issueSession(req, res, Number(row.id));
       return res.json({
         ok: true,
         message: 'Signed in successfully.',
-        user: mapUser(row),
+        user,
         sessionToken,
         deviceToken,
       });
@@ -1144,11 +1170,13 @@ export function registerAuthRoutes(app: Express) {
         });
       }
 
+      const user = mapUser(row);
+      void sendWelcomeSafe(user.id, { email: user.email, mobile: user.mobile, fullName: user.fullName });
       const { sessionToken, deviceToken } = await issueSession(req, res, Number(row.id));
       return res.json({
         ok: true,
         message: 'Signed in with Google.',
-        user: mapUser(row),
+        user,
         sessionToken,
         deviceToken,
       });

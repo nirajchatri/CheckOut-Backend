@@ -90,10 +90,43 @@ export async function ensureNotificationsTable(pool: sql.ConnectionPool): Promis
         priority NVARCHAR(32) NOT NULL CONSTRAINT DF_Notifications_priority DEFAULT N'normal',
         createdAt DATETIME2 NOT NULL CONSTRAINT DF_Notifications_created DEFAULT SYSDATETIME(),
         readAt DATETIME2 NULL,
-        expiresAt DATETIME2 NULL
+        expiresAt DATETIME2 NULL,
+        eventKey NVARCHAR(200) NULL
       );
       CREATE INDEX IX_Notifications_userId ON dbo.Notifications(userId);
       CREATE INDEX IX_Notifications_user_type_status ON dbo.Notifications(userId, type, status);
+    END
+  `);
+  await pool.request().query(`
+    IF COL_LENGTH(N'dbo.Notifications', N'eventKey') IS NULL
+      ALTER TABLE dbo.Notifications ADD eventKey NVARCHAR(200) NULL;
+  `);
+  await pool.request().query(`
+    IF NOT EXISTS (
+      SELECT 1 FROM sys.indexes
+      WHERE name = N'UX_Notifications_user_event' AND object_id = OBJECT_ID(N'dbo.Notifications')
+    )
+      CREATE UNIQUE INDEX UX_Notifications_user_event
+      ON dbo.Notifications(userId, eventKey)
+      WHERE eventKey IS NOT NULL;
+  `);
+}
+
+export async function ensureNotificationDevicesTable(pool: sql.ConnectionPool): Promise<void> {
+  await pool.request().query(`
+    IF OBJECT_ID(N'dbo.NotificationDevices', N'U') IS NULL
+    BEGIN
+      CREATE TABLE dbo.NotificationDevices (
+        id UNIQUEIDENTIFIER NOT NULL CONSTRAINT PK_NotificationDevices PRIMARY KEY DEFAULT NEWID(),
+        userId INT NOT NULL,
+        platform NVARCHAR(16) NOT NULL,
+        token NVARCHAR(512) NULL,
+        endpoint NVARCHAR(1000) NULL,
+        p256dh NVARCHAR(255) NULL,
+        auth NVARCHAR(255) NULL,
+        updatedAt DATETIME2 NOT NULL CONSTRAINT DF_NotificationDevices_updated DEFAULT SYSDATETIME()
+      );
+      CREATE INDEX IX_NotificationDevices_userId ON dbo.NotificationDevices(userId);
     END
   `);
 }
@@ -139,7 +172,7 @@ function mergeDefaults(rows: NotificationPreference[]): NotificationPreference[]
   });
 }
 
-async function loadPreferences(pool: sql.ConnectionPool, userId: number): Promise<NotificationPreference[]> {
+export async function loadUserPreferences(pool: sql.ConnectionPool, userId: number): Promise<NotificationPreference[]> {
   const result = await pool
     .request()
     .input('userId', sql.Int, userId)
@@ -227,7 +260,7 @@ async function upsertPreference(
       `);
   }
 
-  const all = await loadPreferences(pool, userId);
+  const all = await loadUserPreferences(pool, userId);
   return all.find((p) => p.type === pref.type)!;
 }
 
@@ -235,20 +268,201 @@ function authUser(req: Request): AuthUser {
   return withProfileScope((req as Request & { authUser: AuthUser }).authUser);
 }
 
+function financeSessionPresent(req: Request): boolean {
+  const cookie = String(req.headers.cookie || '');
+  const authorization = String(req.headers.authorization || '');
+  return cookie.includes('checkout_app_session=') || /^Bearer\s+\S+/i.test(authorization);
+}
+
+function financeGate(req: Request, res: Response, next: NextFunction) {
+  if (!financeSessionPresent(req)) return next('route');
+  return requireAuth(req, res, next);
+}
+
+const GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function mapInboxRow(row: Record<string, unknown>) {
+  let payload: Record<string, unknown> = {};
+  try {
+    payload = row.payload ? (JSON.parse(String(row.payload)) as Record<string, unknown>) : {};
+  } catch {
+    payload = {};
+  }
+  return {
+    id: String(row.id),
+    type: String(row.type || ''),
+    title: String(row.title || ''),
+    message: String(row.message || ''),
+    status: String(row.status || 'unread'),
+    href: String(payload.href || ''),
+    payload,
+    createdAt: row.createdAt ? new Date(String(row.createdAt)).toISOString() : null,
+    readAt: row.readAt ? new Date(String(row.readAt)).toISOString() : null,
+  };
+}
+
 export function registerNotificationRoutes(app: Express) {
-  app.get('/api/notifications', (req: Request, res: Response, next: NextFunction) => {
-    const cookie = String(req.headers.cookie || '');
-    const authorization = String(req.headers.authorization || '');
-    if (!cookie.includes('checkout_app_session=') && !/^Bearer\s+\S+/i.test(authorization)) {
-      return next('route');
-    }
-    return requireAuth(req, res, next);
-  }, async (req, res) => {
+  app.get('/api/notifications/inbox', financeGate, async (req, res) => {
     try {
       const user = authUser(req);
       const pool = await getPool();
       await ensureNotificationsTable(pool);
-      const preferences = await loadPreferences(pool, user.id);
+      const result = await pool.request().input('userId', sql.Int, user.id).query(`
+        SELECT TOP 80 id, type, title, message, payload, status, createdAt, readAt
+        FROM dbo.Notifications
+        WHERE userId = @userId AND status IN (N'unread', N'read')
+        ORDER BY createdAt DESC
+      `);
+      const items = (result.recordset || []).map((row: Record<string, unknown>) => mapInboxRow(row));
+      return res.json({
+        ok: true,
+        items,
+        unreadCount: items.filter((item) => item.status === 'unread').length,
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load inbox.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.get('/api/notifications/unread-count', financeGate, async (req, res) => {
+    try {
+      const user = authUser(req);
+      const pool = await getPool();
+      await ensureNotificationsTable(pool);
+      const result = await pool.request().input('userId', sql.Int, user.id).query(`
+        SELECT COUNT(1) AS unreadCount
+        FROM dbo.Notifications
+        WHERE userId = @userId AND status = N'unread'
+      `);
+      return res.json({ ok: true, unreadCount: Number(result.recordset?.[0]?.unreadCount || 0) });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to load unread count.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.get('/api/notifications/push-config', financeGate, async (_req, res) => {
+    return res.json({
+      ok: true,
+      vapidPublicKey: String(process.env.VAPID_PUBLIC_KEY || '').trim() || null,
+    });
+  });
+
+  app.post('/api/notifications/read-all', financeGate, async (req, res) => {
+    try {
+      const user = authUser(req);
+      const pool = await getPool();
+      await ensureNotificationsTable(pool);
+      await pool.request().input('userId', sql.Int, user.id).query(`
+        UPDATE dbo.Notifications
+        SET status = N'read', readAt = SYSDATETIME()
+        WHERE userId = @userId AND status = N'unread'
+      `);
+      return res.json({ ok: true, unreadCount: 0 });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to mark notifications read.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.post('/api/notifications/devices', financeGate, async (req, res) => {
+    const platform = String(req.body?.platform || '').trim().toLowerCase();
+    if (!['android', 'ios', 'web'].includes(platform)) {
+      return res.status(400).json({ ok: false, message: 'platform must be android, ios, or web.' });
+    }
+    const token = String(req.body?.token || '').trim() || null;
+    const endpoint = String(req.body?.endpoint || req.body?.subscription?.endpoint || '').trim() || null;
+    const p256dh = String(req.body?.p256dh || req.body?.subscription?.keys?.p256dh || '').trim() || null;
+    const auth = String(req.body?.auth || req.body?.subscription?.keys?.auth || '').trim() || null;
+    if (platform === 'web' && !endpoint) {
+      return res.status(400).json({ ok: false, message: 'Web push subscription endpoint is required.' });
+    }
+    if (platform !== 'web' && !token) {
+      return res.status(400).json({ ok: false, message: 'Device token is required.' });
+    }
+    try {
+      const user = authUser(req);
+      const pool = await getPool();
+      await ensureNotificationDevicesTable(pool);
+      const existing = await pool
+        .request()
+        .input('userId', sql.Int, user.id)
+        .input('platform', sql.NVarChar(16), platform)
+        .input('token', sql.NVarChar(512), token)
+        .input('endpoint', sql.NVarChar(1000), endpoint)
+        .query(`
+          SELECT TOP 1 id
+          FROM dbo.NotificationDevices
+          WHERE userId = @userId AND platform = @platform
+            AND ((@token IS NOT NULL AND token = @token) OR (@endpoint IS NOT NULL AND endpoint = @endpoint))
+        `);
+      if (existing.recordset?.[0]?.id) {
+        await pool
+          .request()
+          .input('id', sql.UniqueIdentifier, existing.recordset[0].id)
+          .input('token', sql.NVarChar(512), token)
+          .input('endpoint', sql.NVarChar(1000), endpoint)
+          .input('p256dh', sql.NVarChar(255), p256dh)
+          .input('auth', sql.NVarChar(255), auth)
+          .query(`
+            UPDATE dbo.NotificationDevices
+            SET token = @token, endpoint = @endpoint, p256dh = @p256dh, auth = @auth, updatedAt = SYSDATETIME()
+            WHERE id = @id
+          `);
+      } else {
+        await pool
+          .request()
+          .input('userId', sql.Int, user.id)
+          .input('platform', sql.NVarChar(16), platform)
+          .input('token', sql.NVarChar(512), token)
+          .input('endpoint', sql.NVarChar(1000), endpoint)
+          .input('p256dh', sql.NVarChar(255), p256dh)
+          .input('auth', sql.NVarChar(255), auth)
+          .query(`
+            INSERT INTO dbo.NotificationDevices (id, userId, platform, token, endpoint, p256dh, auth, updatedAt)
+            VALUES (NEWID(), @userId, @platform, @token, @endpoint, @p256dh, @auth, SYSDATETIME())
+          `);
+      }
+      return res.json({ ok: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to register device.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.post('/api/notifications/:id/read', financeGate, async (req, res, next) => {
+    const id = String(req.params.id || '');
+    if (!GUID.test(id)) return next('route');
+    try {
+      const user = authUser(req);
+      const pool = await getPool();
+      await ensureNotificationsTable(pool);
+      const result = await pool
+        .request()
+        .input('id', sql.UniqueIdentifier, id)
+        .input('userId', sql.Int, user.id)
+        .query(`
+          UPDATE dbo.Notifications
+          SET status = N'read', readAt = SYSDATETIME()
+          WHERE id = @id AND userId = @userId AND status IN (N'unread', N'read')
+        `);
+      if (!result.rowsAffected?.[0]) {
+        return res.status(404).json({ ok: false, message: 'Notification not found.' });
+      }
+      return res.json({ ok: true });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to mark notification read.';
+      return res.status(500).json({ ok: false, message });
+    }
+  });
+
+  app.get('/api/notifications', financeGate, async (req, res) => {
+    try {
+      const user = authUser(req);
+      const pool = await getPool();
+      await ensureNotificationsTable(pool);
+      const preferences = await loadUserPreferences(pool, user.id);
       return res.json({
         ok: true,
         preferences,
@@ -315,7 +529,7 @@ export function registerNotificationRoutes(app: Express) {
         });
       }
 
-      const preferences = await loadPreferences(pool, user.id);
+      const preferences = await loadUserPreferences(pool, user.id);
       return res.json({ ok: true, preferences });
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unable to save notifications.';

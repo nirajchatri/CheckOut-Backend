@@ -5,7 +5,8 @@ import { registerAppMenuRoutes } from './appMenus.js';
 import { registerBanksAccountsRoutes } from './appBanksAccounts.js';
 import { registerVehicleRoutes } from './vehicles.js';
 import { registerAccountGroupRoutes } from './accountGroups.js';
-import { registerNotificationRoutes } from './notifications.js';
+import { ensureNotificationDevicesTable, ensureNotificationsTable, registerNotificationRoutes } from './notifications.js';
+import { startNotificationJobs } from './notificationJobs.js';
 import { registerAppearanceRoutes } from './appearance.js';
 import { registerPlacesRoutes } from './places.js';
 import { registerTagRoutes } from './tags.js';
@@ -112,7 +113,10 @@ export function registerFinanceAppRoutes(app: Express) {
     .then(async (pool) => {
       await ensureAuthTables(pool);
       await ensureScaleSchema(pool);
+      await ensureNotificationsTable(pool);
+      await ensureNotificationDevicesTable(pool);
       await runRetention(pool);
+      startNotificationJobs();
     })
     .catch((error) => {
       console.error('[scale] startup migration failed', error);
